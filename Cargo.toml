@@ -1,0 +1,70 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/peek-domain",
+    "crates/peek-local",
+    "crates/peek-storage",
+    "crates/peek-api",
+    "crates/peek-mpv",
+    "crates/peek-win32",
+    "crates/peek-gpu",
+    "crates/peek-spike",
+    "crates/peek-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+# Keep iced's image widget, but select the actual poster codecs via image below.
+iced = { version = "0.14.0", features = ["wgpu", "tokio", "advanced", "image-without-codecs", "svg"] }
+wgpu = "27.0.1"
+naga = { version = "27.0.3", features = ["wgsl-in"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "fs"] }
+bytemuck = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = { version = "2", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+sha2 = "0.10"
+hex = "0.4"
+libloading = "0.8"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Media",
+    "Win32_UI_WindowsAndMessaging",
+    "Media",
+    "Media_Playback",
+    "Foundation",
+] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Credentials",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[patch.crates-io]
+iced_wgpu = { path = "vendor/iced_wgpu" }

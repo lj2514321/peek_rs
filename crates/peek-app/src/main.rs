@@ -1,0 +1,2746 @@
+mod anchor_card;
+mod dock;
+mod gpu_backend;
+mod icons;
+mod image_cache;
+mod local_library;
+mod messages;
+mod motion;
+mod theme;
+mod toast;
+mod views;
+mod widgets;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use iced::keyboard::{self, key::Named, Key, Modifiers};
+use iced::mouse;
+use iced::widget::image::Handle;
+use iced::{window, Element, Size, Subscription, Task};
+use peek_api::{EmbyClient, SessionExpiryCoordinator};
+use peek_domain::{
+    AuthenticatedServer, DiscoveredServer, LocalMediaLibrary, MediaItem, MediaItemKind,
+    MediaLibraryKindFilter, MediaLibraryQuery, MediaLibrarySort, MediaLibraryStatusFilter,
+    PlaybackMethod, PlaybackPlan, PlaybackSettings, ServerProfile,
+};
+use peek_mpv::{locate_libmpv, FrameSnapshot, MpvRenderSession, TrackInfo};
+use peek_storage::credentials::{delete_secret, read_secret, token_target_name, write_secret};
+use peek_storage::importer::import_legacy_dir;
+use peek_storage::PeekStorage;
+use peek_win32::{ProcessAudioSession, SmtcMetadata, SmtcSession, WindowFrame};
+
+use dock::tab_index;
+use gpu_backend::{select_gpu_backend, BackendChoice};
+use image_cache::{cache_key_for_url, load_image_rgba, prune_default_disk_cache, ImageCache};
+use local_library::LibraryDraft;
+use messages::{LibraryDensity, LibraryShelf, Message, Page, PlayerPopover, Tab};
+use motion::MotionState;
+use theme::PeekPalette;
+use toast::Toast;
+use views::ViewState;
+
+fn main() -> iced::Result {
+    let start = Instant::now();
+    let smoke = std::env::args().any(|a| a == "--smoke");
+    let test_player = std::env::args().any(|a| a == "--test-player");
+
+    // Vulkan default, DX12 automatic fallback (must run before iced initializes wgpu).
+    let backend = select_gpu_backend();
+    println!(
+        "{{\"event\":\"gpu_backend_selected\",\"backend\":\"{}\",\"adapter\":\"{}\",\"fallback\":{},\"reason\":\"{}\"}}",
+        backend.backend,
+        backend.adapter_name.replace('"', "\\\""),
+        backend.fallback_used,
+        backend.reason
+    );
+
+    iced::application(
+        move || PeekApp::boot(start, smoke, test_player, backend.clone()),
+        PeekApp::update,
+        PeekApp::view,
+    )
+    .title(|_: &PeekApp| String::from("PEeK"))
+    .theme(|app: &PeekApp| PeekPalette::for_preset(app.settings.theme_preset).iced_theme())
+    .default_font(theme::FONT_BODY)
+    .subscription(PeekApp::subscription)
+    .window(window::Settings {
+        size: Size::new(1280.0, 800.0),
+        min_size: Some(Size::new(720.0, 520.0)),
+        decorations: false,
+        // WindowFrame applies the design radius to the whole native window.
+        platform_specific: window::settings::PlatformSpecific {
+            corner_preference: window::settings::platform::CornerPreference::DoNotRound,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .run()
+}
+
+struct PeekApp {
+    client: EmbyClient,
+    storage: PeekStorage,
+    image_cache: ImageCache,
+    image_handles: HashMap<String, Handle>,
+    backend: BackendChoice,
+    device_id: String,
+
+    page: Page,
+    history_stack: Vec<Page>,
+    session: Option<AuthenticatedServer>,
+    saved_servers: Vec<ServerProfile>,
+    settings: PlaybackSettings,
+    cache_count: usize,
+    toast: Toast,
+
+    // Auth
+    server_url_input: String,
+    discovered: Option<DiscoveredServer>,
+    username_input: String,
+    password_input: String,
+    auth_error: Option<String>,
+    auth_busy: bool,
+
+    // Home
+    home_loading: bool,
+    resume_items: Vec<MediaItem>,
+    home_shelves: Vec<LibraryShelf>,
+    library_views: Vec<MediaItem>,
+
+    // Library
+    lib_parent_id: Option<String>,
+    lib_path: Vec<MediaItem>,
+    lib_sort: MediaLibrarySort,
+    lib_kind: MediaLibraryKindFilter,
+    lib_status: MediaLibraryStatusFilter,
+    lib_density: LibraryDensity,
+    lib_bulk_mode: bool,
+    lib_selected: HashSet<String>,
+    lib_year: String,
+    lib_search: String,
+    lib_items: Vec<MediaItem>,
+    lib_total: usize,
+    lib_loading: bool,
+    lib_sort_menu_open: bool,
+    lib_filter_dialog_open: bool,
+    lib_filter_draft_kind: MediaLibraryKindFilter,
+    lib_filter_draft_status: MediaLibraryStatusFilter,
+    lib_filter_draft_year: String,
+    lib_filter_draft_search: String,
+    lib_filter_year_error: Option<String>,
+
+    // Search
+    search_input: String,
+    search_history: Vec<String>,
+    search_results: Vec<MediaItem>,
+    search_loading: bool,
+
+    // Favorites
+    favorites: Vec<MediaItem>,
+    favorites_loading: bool,
+    last_unfav_id: Option<String>,
+
+    // Actors
+    actors: Vec<MediaItem>,
+    actors_total: usize,
+    actors_loading: bool,
+    person_works: Vec<MediaItem>,
+
+    // Detail
+    detail_item: Option<MediaItem>,
+    detail_seasons: Vec<MediaItem>,
+    detail_episodes: Vec<MediaItem>,
+    detail_similar: Vec<MediaItem>,
+    detail_selected_season: Option<String>,
+    detail_selected_source: Option<String>,
+    detail_overview_expanded: bool,
+    detail_loading: bool,
+
+    // Local library
+    local_libraries: Vec<LocalMediaLibrary>,
+    local_draft: LibraryDraft,
+    local_active_root: Option<LocalMediaLibrary>,
+    local_current_dir: Option<String>,
+    local_entries: Vec<MediaItem>,
+    local_error: Option<String>,
+    local_strm_preview: Option<String>,
+
+    // In-app zero-copy Render API playback (`vo=libmpv` -> `wgpu::Texture` + SMTC + WASAPI)
+    mpv_session: Option<MpvRenderSession>,
+    mpv_available: bool,
+    active_plan: Option<PlaybackPlan>,
+    active_item: Option<MediaItem>,
+    active_title: Option<String>,
+    video_frame: FrameSnapshot,
+    player_paused: bool,
+    player_pos_ms: u64,
+    player_dur_ms: u64,
+    player_seek_preview_ms: Option<u64>,
+    player_volume: f64,
+    player_muted: bool,
+    player_prev_volume: f64,
+    player_speed: f64,
+    player_show_diag: bool,
+    player_diag_text: String,
+    player_tracks: Vec<TrackInfo>,
+    player_popover: PlayerPopover,
+    player_fullscreen: bool,
+    player_hud_opacity: f32,
+    player_hud_active_at: Instant,
+    player_error: Option<String>,
+    player_last_click: Option<Instant>,
+    last_progress_report: Instant,
+    audio_session: Option<ProcessAudioSession>,
+    smtc: Option<SmtcSession>,
+    window_frame: Option<WindowFrame>,
+    window_size: Size,
+    scale_factor: f32,
+
+    // Phase 6 UI/UX & Motion
+    motion: MotionState,
+    hero_index: usize,
+    hero_hovered: bool,
+    poster_accent: Option<[f32; 3]>,
+    compact_dock: bool,
+    search_dropdown_open: bool,
+    shortcuts_modal_open: bool,
+    context_menu: Option<(MediaItem, [f32; 2])>,
+    confirm_remove_local: Option<(String, String)>,
+    qc_modal_open: bool,
+    qc_secret: Option<String>,
+    qc_code: Option<String>,
+    qc_status: String,
+    qc_busy: bool,
+    current_scroll_y: f32,
+    scroll_stack: Vec<f32>,
+    home_rail_offsets: HashMap<&'static str, f32>,
+    home_rail_max_extents: HashMap<&'static str, f32>,
+    shift_held: bool,
+}
+
+impl PeekApp {
+    fn boot(start: Instant, smoke: bool, test_player: bool, backend: BackendChoice) -> (Self, Task<Message>) {
+        let data_dir = PeekStorage::default_data_dir()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let db_path = data_dir.join("peek_rs.sqlite");
+        let mut storage = PeekStorage::open(&db_path)
+            .unwrap_or_else(|_| PeekStorage::open_in_memory().expect("sqlite init"));
+
+        // One-time read-only import of legacy Flutter PEeK JSON files.
+        let import_report = import_legacy_dir(&mut storage, &data_dir).unwrap_or_default();
+        let settings = storage.load_playback_settings().unwrap_or_default();
+        let saved_servers = storage.list_servers().unwrap_or_default();
+        let search_history = storage.list_search_history().unwrap_or_default();
+        let local_libraries = storage.list_local_libraries().unwrap_or_default();
+        let cache_count = storage.cache_count().unwrap_or(0);
+        let device_id = storage
+            .get_device_id()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                let id = format!("peek-rs-{}", now_millis());
+                let _ = storage.set_device_id(&id);
+                id
+            });
+
+        // Try restoring the most recent saved server session from Windows Credential Manager.
+        let session = saved_servers.first().and_then(|prof| {
+            let target = token_target_name(&prof.server_id, &prof.user_id);
+            let token = read_secret(&target).ok().flatten()?;
+            Some(AuthenticatedServer {
+                server: prof.server(),
+                user_id: prof.user_id.clone(),
+                user_name: prof.user_name.clone(),
+                device_id: prof.device_id.clone(),
+                access_token: token,
+            })
+        });
+
+        let expiry = SessionExpiryCoordinator::default();
+        let client = EmbyClient::new(expiry).expect("reqwest client init");
+        let image_cache = ImageCache::new(&data_dir);
+
+        let mpv_available = locate_libmpv().is_some();
+        let boot_ms = start.elapsed().as_secs_f32() * 1000.0;
+        let mem = sample_memory();
+        println!(
+            "{{\"event\":\"peek_app_boot\",\"smoke\":{},\"boot_ms\":{:.2},\"backend\":\"{}\",\"fallback\":{},\"signed_in\":{},\"legacy_imported\":{},\"cache_count\":{},\"search_history\":{},\"local_libs\":{},\"mpv_found\":{},\"ws_mb\":{:.1},\"priv_mb\":{:.1}}}",
+            smoke,
+            boot_ms,
+            backend.backend,
+            backend.fallback_used,
+            session.is_some(),
+            !import_report.already_imported,
+            cache_count,
+            search_history.len(),
+            local_libraries.len(),
+            mpv_available,
+            mem.0,
+            mem.1
+        );
+
+        let init_palette = PeekPalette::for_preset(settings.theme_preset);
+        let (init_a, init_b) = init_palette.tab_ambient_pair(0, None);
+        let mut app = Self {
+            client,
+            storage,
+            image_cache,
+            image_handles: HashMap::new(),
+            backend,
+            device_id,
+            page: Page::Tab(Tab::Home),
+            history_stack: Vec::new(),
+            session,
+            saved_servers,
+            settings,
+            cache_count,
+            toast: Toast::Hidden,
+            server_url_input: String::new(),
+            discovered: None,
+            username_input: String::new(),
+            password_input: String::new(),
+            auth_error: None,
+            auth_busy: false,
+            home_loading: false,
+            resume_items: Vec::new(),
+            home_shelves: Vec::new(),
+            library_views: Vec::new(),
+            lib_parent_id: None,
+            lib_path: Vec::new(),
+            lib_sort: MediaLibrarySort::SortName,
+            lib_kind: MediaLibraryKindFilter::All,
+            lib_status: MediaLibraryStatusFilter::All,
+            lib_density: LibraryDensity::Standard,
+            lib_bulk_mode: false,
+            lib_selected: HashSet::new(),
+            lib_year: String::new(),
+            lib_search: String::new(),
+            lib_items: Vec::new(),
+            lib_total: 0,
+            lib_loading: false,
+            lib_sort_menu_open: false,
+            lib_filter_dialog_open: false,
+            lib_filter_draft_kind: MediaLibraryKindFilter::All,
+            lib_filter_draft_status: MediaLibraryStatusFilter::All,
+            lib_filter_draft_year: String::new(),
+            lib_filter_draft_search: String::new(),
+            lib_filter_year_error: None,
+            search_input: String::new(),
+            search_history,
+            search_results: Vec::new(),
+            search_loading: false,
+            favorites: Vec::new(),
+            favorites_loading: false,
+            last_unfav_id: None,
+            actors: Vec::new(),
+            actors_total: 0,
+            actors_loading: false,
+            person_works: Vec::new(),
+            detail_item: None,
+            detail_seasons: Vec::new(),
+            detail_episodes: Vec::new(),
+            detail_similar: Vec::new(),
+            detail_selected_season: None,
+            detail_selected_source: None,
+            detail_overview_expanded: false,
+            detail_loading: false,
+            local_libraries,
+            local_draft: LibraryDraft::default(),
+            local_active_root: None,
+            local_current_dir: None,
+            local_entries: Vec::new(),
+            local_error: None,
+            local_strm_preview: None,
+            mpv_session: None,
+            mpv_available,
+            active_plan: None,
+            active_item: None,
+            active_title: None,
+            video_frame: FrameSnapshot::default(),
+            player_paused: false,
+            player_pos_ms: 0,
+            player_dur_ms: 0,
+            player_seek_preview_ms: None,
+            player_volume: 85.0,
+            player_muted: false,
+            player_prev_volume: 85.0,
+            player_speed: 1.0,
+            player_show_diag: false,
+            player_diag_text: String::new(),
+            player_tracks: Vec::new(),
+            player_popover: PlayerPopover::None,
+            player_fullscreen: false,
+            player_hud_opacity: 1.0,
+            player_hud_active_at: Instant::now(),
+            player_error: None,
+            player_last_click: None,
+            last_progress_report: Instant::now(),
+            audio_session: None,
+            smtc: None,
+            window_frame: None,
+            window_size: Size::new(1280.0, 800.0),
+            scale_factor: 1.0,
+            motion: MotionState::new(init_a, init_b),
+            hero_index: 0,
+            hero_hovered: false,
+            poster_accent: None,
+            compact_dock: false,
+            search_dropdown_open: false,
+            shortcuts_modal_open: false,
+            context_menu: None,
+            confirm_remove_local: None,
+            qc_modal_open: false,
+            qc_secret: None,
+            qc_code: None,
+            qc_status: String::new(),
+            qc_busy: false,
+            current_scroll_y: 0.0,
+            scroll_stack: Vec::new(),
+            home_rail_offsets: HashMap::new(),
+            home_rail_max_extents: HashMap::new(),
+            shift_held: false,
+        };
+
+        let hwnd_task = window::oldest()
+            .and_then(window::raw_id::<Message>)
+            .map(Message::WindowRawId);
+        let scale_task = window::oldest()
+            .and_then(window::scale_factor)
+            .map(Message::WindowScaleFactor);
+        let prune_dir = app.image_cache.disk_dir().to_path_buf();
+        let prune_task = Task::future(async move {
+            let _ = tokio::task::spawn_blocking(move || prune_default_disk_cache(&prune_dir)).await;
+        })
+        .discard();
+
+        if smoke {
+            return (
+                app,
+                Task::batch([
+                    hwnd_task,
+                    scale_task,
+                    Task::perform(
+                        async {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        },
+                        |_| Message::WindowClose,
+                    ),
+                ]),
+            );
+        }
+
+        if test_player {
+            // Offline SMPTE test frame QA mode (NO real media playback!).
+            app.page = Page::Player;
+            app.active_title = Some("PEeK 离线测试画面 · Liquid Glass 实时折射校验".into());
+            app.player_dur_ms = 120_000;
+            app.player_pos_ms = 42_000;
+            app.player_paused = false;
+            app.player_show_diag = true;
+            app.player_hud_opacity = 1.0;
+            app.player_hud_active_at = Instant::now() + Duration::from_secs(60);
+            match MpvRenderSession::new(None) {
+                Ok(sess) => {
+                    sess.render_test_pattern();
+                    app.video_frame = sess.mailbox().snapshot();
+                    println!(
+                        "{{\"event\":\"test_player_ready\",\"mode\":\"{}\",\"res\":\"{}x{}\"}}",
+                        sess.transport_mode().label(),
+                        app.video_frame.width,
+                        app.video_frame.height
+                    );
+                    app.mpv_session = Some(sess);
+                }
+                Err(e) => {
+                    app.player_error = Some(format!("libmpv Render API 初始化失败：{e}"));
+                }
+            }
+            return (app, Task::batch([hwnd_task, scale_task]));
+        }
+
+        let task = if app.session.is_some() {
+            Task::batch([hwnd_task, scale_task, prune_task, app.load_home_task()])
+        } else {
+            Task::batch([hwnd_task, scale_task, prune_task])
+        };
+        (app, task)
+    }
+
+    fn sync_window_frame(&mut self) {
+        if let Some(frame) = &mut self.window_frame {
+            let radius = (theme::RADIUS_WINDOW * self.scale_factor).round() as i32;
+            if let Err(e) = frame.sync(self.player_fullscreen, radius) {
+                eprintln!("[peek-app] Failed to update window corners: {e}");
+            }
+        }
+    }
+
+    fn sync_detail_poster(&mut self) {
+        if matches!(self.page, Page::Detail) {
+            if let Some(flight) = &mut self.motion.poster_flight {
+                flight.dest = views::detail::poster_rect(self.window_size.width, self.current_scroll_y);
+            }
+        }
+    }
+
+    fn dock_accepts_pointer(&self) -> bool {
+        matches!(self.page, Page::Tab(_))
+            && self.motion.dock_retract.value < 0.25
+            && !self.shortcuts_modal_open
+            && !self.qc_modal_open
+            && !self.lib_filter_dialog_open
+            && !self.lib_sort_menu_open
+            && self.confirm_remove_local.is_none()
+            && self.context_menu.is_none()
+            && !self.search_dropdown_open
+    }
+
+    fn track_dock_pointer(&mut self) {
+        if !self.dock_accepts_pointer() {
+            self.motion.cancel_dock_pointer();
+            return;
+        }
+        let layout = self.motion.dock_layout(self.window_size, self.compact_dock);
+        let pos = self.motion.cursor_pos;
+        self.motion
+            .set_dock_zoom(layout.magnification(pos, self.motion.dock_scrubbing));
+        if self.motion.dock_press_origin_x.is_some() {
+            self.motion.update_dock_scrub(&layout, pos[0]);
+        }
+    }
+
+    fn update(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::WindowDrag => return window::oldest().and_then(window::drag),
+            Message::WindowMinimize => {
+                return window::oldest().and_then(|id| window::minimize(id, true));
+            }
+            Message::WindowToggleMaximize => {
+                return window::oldest().and_then(window::toggle_maximize);
+            }
+            Message::WindowClose => {
+                if let Some(sess) = &self.mpv_session {
+                    let _ = sess.stop_and_clear();
+                }
+                return iced::exit();
+            }
+            Message::WindowRawId(raw) => {
+                if raw != 0 {
+                    let hwnd = raw as isize;
+                    self.window_frame = Some(WindowFrame::new(hwnd));
+                    self.sync_window_frame();
+                    if self.smtc.is_none() {
+                        self.smtc = SmtcSession::create_for_hwnd(hwnd);
+                    }
+                    println!(
+                        "{{\"event\":\"window_hwnd_ready\",\"hwnd_nonzero\":true,\"smtc_bound\":{}}}",
+                        self.smtc.is_some()
+                    );
+                }
+            }
+            Message::WindowMoved => self.sync_window_frame(),
+            Message::WindowResized(size) => {
+                self.window_size = size;
+                self.motion.cancel_dock_pointer();
+                self.sync_detail_poster();
+                self.sync_window_frame();
+            }
+            Message::WindowScaleFactor(sf) => {
+                if sf.is_finite() && sf > 0.0 {
+                    self.scale_factor = sf;
+                    self.sync_window_frame();
+                }
+            }
+
+            Message::SwitchTab(tab) => {
+                if matches!(self.page, Page::Tab(cur) if cur == tab) {
+                    return Task::none();
+                }
+                let from_idx = self.motion.dock_active_slot;
+                let to_idx = tab_index(tab);
+                let pal = PeekPalette::for_preset(self.settings.theme_preset);
+                let (ga, gb) = pal.tab_ambient_pair(to_idx, self.poster_accent);
+                self.motion.start_tab_transition(from_idx, to_idx, ga, gb);
+                self.history_stack.clear();
+                self.scroll_stack.clear();
+                self.home_rail_offsets.clear();
+                self.home_rail_max_extents.clear();
+                self.motion.rail_springs.clear();
+                self.motion.rail_hover_id = None;
+                self.motion.main_scroll.jump_to(0.0);
+                self.current_scroll_y = 0.0;
+                self.page = Page::Tab(tab);
+                let reset_scroll = iced::widget::operation::scroll_to(
+                    iced::widget::Id::new("main_scroll"),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
+                let load_task = match tab {
+                    Tab::Home if self.session.is_some() && self.home_shelves.is_empty() => {
+                        self.load_home_task()
+                    }
+                    Tab::Library if self.session.is_some() && self.lib_items.is_empty() => {
+                        self.load_library_task(false)
+                    }
+                    Tab::Favorites if self.session.is_some() => self.load_favorites_task(),
+                    Tab::Actors if self.session.is_some() && self.actors.is_empty() => {
+                        self.load_actors_task(false)
+                    }
+                    _ => Task::none(),
+                };
+                return Task::batch([reset_scroll, load_task]);
+            }
+            Message::ToggleCompactDock => {
+                self.compact_dock = !self.compact_dock;
+                self.motion.cancel_dock_pointer();
+                self.track_dock_pointer();
+            }
+            Message::ToggleSearchDropdown => {
+                self.search_dropdown_open = !self.search_dropdown_open;
+                self.context_menu = None;
+                self.shortcuts_modal_open = false;
+            }
+            Message::OpenShortcutsModal => {
+                self.shortcuts_modal_open = true;
+                self.search_dropdown_open = false;
+                self.context_menu = None;
+            }
+            Message::OpenContextMenu(item) => {
+                self.context_menu = Some((item, self.motion.cursor_pos));
+                self.search_dropdown_open = false;
+            }
+            Message::OpenConfirmRemoveLocal { id, name } => {
+                self.confirm_remove_local = Some((id, name));
+            }
+            Message::ConfirmRemoveLocal => {
+                if let Some((id, _)) = self.confirm_remove_local.take() {
+                    let _ = self.storage.remove_local_library(&id);
+                    self.local_libraries = self.storage.list_local_libraries().unwrap_or_default();
+                    self.toast = Toast::status("已移除本地媒体库索引（原文件未删除）");
+                }
+            }
+            Message::CloseOverlays => {
+                self.search_dropdown_open = false;
+                self.shortcuts_modal_open = false;
+                self.context_menu = None;
+                self.confirm_remove_local = None;
+                self.lib_sort_menu_open = false;
+                self.lib_filter_dialog_open = false;
+            }
+            Message::OpenSearch => {
+                self.search_dropdown_open = false;
+                let pal = PeekPalette::for_preset(self.settings.theme_preset);
+                let (ga, gb) = pal.tab_ambient_pair(1, self.poster_accent);
+                let origin = [
+                    (self.motion.cursor_pos[0] / self.window_size.width.max(1.0)).clamp(0.05, 0.95),
+                    (self.motion.cursor_pos[1] / self.window_size.height.max(1.0)).clamp(0.05, 0.95),
+                ];
+                self.motion.start_radial_transition(origin, ga, gb, true);
+                self.push_page(Page::Search);
+            }
+            Message::OpenDetail(item, anchor) => {
+                let id = item.id.clone();
+                let is_local = item.is_local();
+                let img_key = item.image_uri.as_ref().map(cache_key_for_url);
+                let handle = img_key
+                    .as_ref()
+                    .and_then(|k| self.image_handles.get(k).cloned());
+                let accent = img_key
+                    .as_ref()
+                    .and_then(|k| self.image_cache.accent_for(k))
+                    .or(self.poster_accent);
+                let pal = PeekPalette::for_preset(self.settings.theme_preset);
+                let (ga, gb) = pal.tab_ambient_pair(0, accent);
+
+                if let Some(anchor) = anchor {
+                    let win_w = self.window_size.width.max(1.0);
+                    self.motion.start_detail_flight(
+                        id.clone(),
+                        handle,
+                        item.name.clone(),
+                        anchor,
+                        views::detail::poster_rect(win_w, 0.0),
+                        win_w,
+                        self.window_size.height.max(1.0),
+                        ga,
+                        gb,
+                    );
+                } else {
+                    self.motion.start_radial_transition([0.5, 0.5], ga, gb, true);
+                }
+
+                // Remember source page scroll offset and reset Detail scroll to top so dest slot is exact!
+                self.scroll_stack.push(self.current_scroll_y);
+                self.current_scroll_y = 0.0;
+                self.motion.main_scroll.jump_to(0.0);
+                self.motion.rail_hover_id = None;
+                let reset_scroll = iced::widget::operation::scroll_to(
+                    iced::widget::Id::new("main_scroll"),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
+
+                let mut init_tasks = vec![reset_scroll];
+                if let Some(bd) = item.backdrop_uri.clone() {
+                    if let Some(t) = self.queue_url_image(&bd, 1200) {
+                        init_tasks.push(t);
+                    }
+                }
+                self.detail_selected_source = item.media_sources.first().map(|s| s.id.clone());
+                self.detail_overview_expanded = false;
+                self.detail_item = Some(item);
+                self.detail_seasons.clear();
+                self.detail_episodes.clear();
+                self.detail_similar.clear();
+                self.detail_selected_season = None;
+                self.context_menu = None;
+                self.search_dropdown_open = false;
+                self.push_page(Page::Detail);
+                if !is_local {
+                    if let Some(sess) = self.session.clone() {
+                        self.detail_loading = true;
+                        let client = self.client.clone();
+                        let sess_sim = sess.clone();
+                        let client_sim = self.client.clone();
+                        let id_sim = id.clone();
+                        let fetch = Task::perform(
+                            async move {
+                                let detail = client
+                                    .fetch_item_detail(&sess, &id)
+                                    .await
+                                    .map_err(|e| e.to_string())?;
+                                let (seasons, episodes) = if detail.kind == MediaItemKind::Series {
+                                    let s = client
+                                        .fetch_seasons(&sess, &id)
+                                        .await
+                                        .unwrap_or_default();
+                                    let first = s.first().map(|x| x.id.as_str());
+                                    let e = client
+                                        .fetch_episodes(&sess, &id, first)
+                                        .await
+                                        .unwrap_or_default();
+                                    (s, e)
+                                } else {
+                                    (Vec::new(), Vec::new())
+                                };
+                                Ok((detail, seasons, episodes))
+                            },
+                            Message::DetailLoaded,
+                        );
+                        let fetch_sim = Task::perform(
+                            async move {
+                                client_sim
+                                    .fetch_similar_items(&sess_sim, &id_sim, 12)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            },
+                            Message::SimilarLoaded,
+                        );
+                        init_tasks.push(fetch);
+                        init_tasks.push(fetch_sim);
+                        return Task::batch(init_tasks);
+                    }
+                }
+                return Task::batch(init_tasks);
+            }
+            Message::OpenPersonWorks(person) => {
+                let pid = person.id.clone();
+                let pal = PeekPalette::for_preset(self.settings.theme_preset);
+                let (ga, gb) = pal.tab_ambient_pair(3, self.poster_accent);
+                let origin = [
+                    (self.motion.cursor_pos[0] / self.window_size.width.max(1.0)).clamp(0.05, 0.95),
+                    (self.motion.cursor_pos[1] / self.window_size.height.max(1.0)).clamp(0.05, 0.95),
+                ];
+                self.motion.start_radial_transition(origin, ga, gb, true);
+                self.person_works.clear();
+                self.push_page(Page::PersonWorks(person));
+                if let Some(sess) = self.session.clone() {
+                    let client = self.client.clone();
+                    return Task::perform(
+                        async move {
+                            client
+                                .fetch_person_works(&sess, &pid, 48)
+                                .await
+                                .map_err(|e| e.to_string())
+                        },
+                        Message::PersonWorksLoaded,
+                    );
+                }
+            }
+            Message::GoBack => {
+                let target_page = self.history_stack.pop().unwrap_or(Page::Tab(Tab::Home));
+                let restore_y = self.scroll_stack.pop().unwrap_or(0.0);
+                self.current_scroll_y = restore_y;
+                self.motion.main_scroll.jump_to(restore_y);
+                self.motion.rail_hover_id = None;
+                let returning_to_tab = matches!(target_page, Page::Tab(_));
+                let t_idx = match &target_page {
+                    Page::Tab(t) => tab_index(*t),
+                    _ => 0,
+                };
+                let pal = PeekPalette::for_preset(self.settings.theme_preset);
+                let (ga, gb) = pal.tab_ambient_pair(t_idx, self.poster_accent);
+                self.motion.start_reverse_flight(
+                    returning_to_tab,
+                    self.window_size.width,
+                    self.window_size.height,
+                    ga,
+                    gb,
+                );
+                self.page = target_page;
+                let restore_main = iced::widget::operation::scroll_to(
+                    iced::widget::Id::new("main_scroll"),
+                    iced::widget::scrollable::AbsoluteOffset {
+                        x: 0.0,
+                        y: restore_y,
+                    },
+                );
+                if matches!(self.page, Page::Tab(Tab::Home)) {
+                    let rails = self.home_rail_offsets.iter().map(|(&rail_id, &x)| {
+                        iced::widget::operation::scroll_to(
+                            iced::widget::Id::new(rail_id),
+                            iced::widget::scrollable::AbsoluteOffset { x, y: 0.0 },
+                        )
+                    });
+                    return Task::batch(std::iter::once(restore_main).chain(rails));
+                }
+                return restore_main;
+            }
+
+            // Auth
+            Message::ServerUrlChanged(s) => self.server_url_input = s,
+            Message::UsernameChanged(s) => self.username_input = s,
+            Message::PasswordChanged(s) => self.password_input = s,
+            Message::DiscoverServer => {
+                let url = self.server_url_input.trim().to_string();
+                if url.is_empty() {
+                    return Task::none();
+                }
+                self.auth_busy = true;
+                self.auth_error = None;
+                let client = self.client.clone();
+                return Task::perform(
+                    async move {
+                        client
+                            .discover_server(&url)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ServerDiscovered,
+                );
+            }
+            Message::ServerDiscovered(res) => {
+                self.auth_busy = false;
+                match res {
+                    Ok(srv) => self.discovered = Some(srv),
+                    Err(e) => self.auth_error = Some(e),
+                }
+            }
+            Message::SignIn => {
+                let Some(srv) = self.discovered.clone() else {
+                    return Task::none();
+                };
+                self.auth_busy = true;
+                self.auth_error = None;
+                let client = self.client.clone();
+                let u = self.username_input.clone();
+                let p = self.password_input.clone();
+                let dev = self.device_id.clone();
+                return Task::perform(
+                    async move {
+                        client
+                            .authenticate(&srv, &u, &p, &dev)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::SignedIn,
+                );
+            }
+            Message::SignedIn(res) => {
+                self.auth_busy = false;
+                self.password_input.clear();
+                match res {
+                    Ok(sess) => {
+                        let prof = ServerProfile::from_session(&sess);
+                        let _ = self.storage.upsert_server(&prof);
+                        let target = token_target_name(&prof.server_id, &prof.user_id);
+                        let _ = write_secret(&target, &sess.access_token);
+                        self.saved_servers = self.storage.list_servers().unwrap_or_default();
+                        self.session = Some(sess);
+                        self.toast = Toast::status("登录成功");
+                        return self.load_home_task();
+                    }
+                    Err(e) => self.auth_error = Some(e),
+                }
+            }
+            Message::SwitchSavedAccount(prof) => {
+                let target = token_target_name(&prof.server_id, &prof.user_id);
+                if let Ok(Some(token)) = read_secret(&target) {
+                    self.session = Some(AuthenticatedServer {
+                        server: prof.server(),
+                        user_id: prof.user_id,
+                        user_name: prof.user_name,
+                        device_id: prof.device_id,
+                        access_token: token,
+                    });
+                    self.home_shelves.clear();
+                    if !matches!(self.page, Page::Tab(Tab::Home)) {
+                        return self.update(Message::SwitchTab(Tab::Home));
+                    }
+                    return self.load_home_task();
+                } else {
+                    self.server_url_input = prof.api_base_uri.to_string();
+                    self.discovered = Some(prof.server());
+                    self.username_input = prof.user_name;
+                    self.auth_error = Some("凭据已失效，请重新输入密码".into());
+                }
+            }
+            Message::SignOut => {
+                if let Some(sess) = self.session.take() {
+                    let target = token_target_name(&sess.server.server_id, &sess.user_id);
+                    let _ = delete_secret(&target);
+                }
+                self.resume_items.clear();
+                self.home_shelves.clear();
+                self.lib_items.clear();
+                self.favorites.clear();
+                self.actors.clear();
+                self.image_cache.clear_memory();
+                self.image_handles.clear();
+                self.toast = Toast::status("已退出登录");
+                return self.update(Message::SwitchTab(Tab::Home));
+            }
+            Message::SessionExpired => {
+                self.session = None;
+                self.toast = Toast::Error("会话已失效，请重新登录".into());
+            }
+
+            // Home
+            Message::RefreshHome => return self.load_home_task(),
+            Message::HomeLoaded(res) => {
+                self.home_loading = false;
+                match res {
+                    Ok((resume, shelves, views)) => {
+                        let mut tasks = self.queue_images_for(&resume, 440);
+                        for shelf in &shelves {
+                            tasks.extend(self.queue_images_for(&shelf.items, 440));
+                        }
+                        self.resume_items = resume;
+                        self.home_shelves = shelves;
+                        if self.lib_parent_id.is_none() {
+                            if let Some(first) = views.first() {
+                                self.lib_parent_id = Some(first.id.clone());
+                                self.lib_path = vec![first.clone()];
+                            }
+                        }
+                        self.library_views = views;
+                        return Task::batch(tasks);
+                    }
+                    Err(e) => return self.handle_api_err("首页加载失败", e),
+                }
+            }
+
+            // Library
+            Message::LibrarySelectView(pid) => {
+                self.lib_parent_id = pid.clone();
+                self.lib_path = pid
+                    .as_deref()
+                    .and_then(|id| self.library_views.iter().find(|v| v.id == id).cloned())
+                    .into_iter()
+                    .collect();
+                self.lib_sort_menu_open = false;
+                return self.load_library_task(false);
+            }
+            Message::LibraryBreadcrumbSelect(idx) => {
+                if idx < self.lib_path.len() {
+                    self.lib_path.truncate(idx + 1);
+                    self.lib_parent_id = self.lib_path.last().map(|m| m.id.clone());
+                    return self.load_library_task(false);
+                }
+            }
+            Message::LibraryToggleSortMenu => {
+                self.lib_sort_menu_open = !self.lib_sort_menu_open;
+                self.lib_filter_dialog_open = false;
+            }
+            Message::LibraryOpenFilterDialog => {
+                self.lib_filter_dialog_open = true;
+                self.lib_sort_menu_open = false;
+                self.lib_filter_draft_kind = self.lib_kind;
+                self.lib_filter_draft_status = self.lib_status;
+                self.lib_filter_draft_year = self.lib_year.clone();
+                self.lib_filter_draft_search = self.lib_search.clone();
+                self.lib_filter_year_error = None;
+            }
+            Message::LibraryFilterDraftKind(k) => self.lib_filter_draft_kind = k,
+            Message::LibraryFilterDraftStatus(st) => self.lib_filter_draft_status = st,
+            Message::LibraryFilterDraftYear(y) => {
+                self.lib_filter_draft_year = y;
+                self.lib_filter_year_error = None;
+            }
+            Message::LibraryFilterDraftSearch(q) => self.lib_filter_draft_search = q,
+            Message::LibraryFilterResetDraft => {
+                self.lib_filter_draft_kind = MediaLibraryKindFilter::All;
+                self.lib_filter_draft_status = MediaLibraryStatusFilter::All;
+                self.lib_filter_draft_year.clear();
+                self.lib_filter_draft_search.clear();
+                self.lib_filter_year_error = None;
+            }
+            Message::LibraryFilterApplyDraft => {
+                let trimmed = self.lib_filter_draft_year.trim();
+                if !trimmed.is_empty() {
+                    match trimmed.parse::<i32>() {
+                        Ok(y) if (1888..=2027).contains(&y) => {}
+                        _ => {
+                            self.lib_filter_year_error = Some("请输入 1888–2027 之间的年份".into());
+                            return Task::none();
+                        }
+                    }
+                }
+                self.lib_kind = self.lib_filter_draft_kind;
+                self.lib_status = self.lib_filter_draft_status;
+                self.lib_year = trimmed.to_string();
+                self.lib_search = self.lib_filter_draft_search.clone();
+                self.lib_filter_dialog_open = false;
+                self.lib_filter_year_error = None;
+                return self.load_library_task(false);
+            }
+            Message::LibrarySetSort(sort) => {
+                self.lib_sort = sort;
+                self.lib_sort_menu_open = false;
+                return self.load_library_task(false);
+            }
+            Message::LibrarySetKind(kind) => {
+                self.lib_kind = if self.lib_kind == kind {
+                    MediaLibraryKindFilter::All
+                } else {
+                    kind
+                };
+                return self.load_library_task(false);
+            }
+            Message::LibrarySetStatus(st) => {
+                self.lib_status = if self.lib_status == st {
+                    MediaLibraryStatusFilter::All
+                } else {
+                    st
+                };
+                return self.load_library_task(false);
+            }
+            Message::LibraryYearChanged(y) => self.lib_year = y,
+            Message::LibrarySearchChanged(q) => self.lib_search = q,
+            Message::LibraryApplyFilters => return self.load_library_task(false),
+            Message::LibraryClearFilters => {
+                self.lib_sort = MediaLibrarySort::SortName;
+                self.lib_kind = MediaLibraryKindFilter::All;
+                self.lib_status = MediaLibraryStatusFilter::All;
+                self.lib_year.clear();
+                self.lib_search.clear();
+                return self.load_library_task(false);
+            }
+            Message::LibraryLoadMore => return self.load_library_task(true),
+            Message::LibraryLoaded(res) => {
+                self.lib_loading = false;
+                match res {
+                    Ok((items, total, append)) => {
+                        let tasks = self.queue_images_for(&items, 440);
+                        if append {
+                            self.lib_items.extend(items);
+                        } else {
+                            self.lib_items = items;
+                        }
+                        self.lib_total = total;
+                        return Task::batch(tasks);
+                    }
+                    Err(e) => return self.handle_api_err("媒体库查询失败", e),
+                }
+            }
+
+            // Search
+            Message::SearchInputChanged(s) => self.search_input = s,
+            Message::SearchPickHistory(q) => {
+                self.search_input = q;
+                return self.run_search_task();
+            }
+            Message::SearchSubmit => return self.run_search_task(),
+            Message::SearchLoaded(res) => {
+                self.search_loading = false;
+                match res {
+                    Ok(items) => {
+                        let tasks = self.queue_images_for(&items, 440);
+                        self.search_results = items;
+                        return Task::batch(tasks);
+                    }
+                    Err(e) => return self.handle_api_err("搜索失败", e),
+                }
+            }
+
+            // Favorites
+            Message::FavoritesLoaded(res) => {
+                self.favorites_loading = false;
+                match res {
+                    Ok(items) => {
+                        let tasks = self.queue_images_for(&items, 440);
+                        self.favorites = items;
+                        return Task::batch(tasks);
+                    }
+                    Err(e) => return self.handle_api_err("收藏加载失败", e),
+                }
+            }
+            Message::ToggleFavorite(item) => {
+                let Some(sess) = self.session.clone() else {
+                    return Task::none();
+                };
+                let new_val = !item.favorite;
+                let id = item.id.clone();
+                if !new_val {
+                    self.last_unfav_id = Some(id.clone());
+                    self.favorites.retain(|x| x.id != id);
+                }
+                if let Some(d) = &mut self.detail_item {
+                    if d.id == id {
+                        d.favorite = new_val;
+                    }
+                }
+                let client = self.client.clone();
+                return Task::perform(
+                    async move {
+                        client
+                            .set_favorite(&sess, &id, new_val)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok((id, new_val))
+                    },
+                    Message::FavoriteToggled,
+                );
+            }
+            Message::UndoUnfavorite => {
+                if let (Some(id), Some(sess)) = (self.last_unfav_id.take(), self.session.clone()) {
+                    let client = self.client.clone();
+                    return Task::perform(
+                        async move {
+                            client
+                                .set_favorite(&sess, &id, true)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            Ok((id, true))
+                        },
+                        Message::FavoriteToggled,
+                    );
+                }
+            }
+            Message::FavoriteToggled(res) => match res {
+                Ok((_, fav)) => {
+                    self.toast = Toast::status(if fav { "已加入收藏" } else { "已取消收藏（可撤销）" });
+                    if matches!(self.page, Page::Tab(Tab::Favorites)) && fav {
+                        return self.load_favorites_task();
+                    }
+                }
+                Err(e) => self.toast = Toast::Error(format!("收藏操作失败：{e}")),
+            },
+
+            // Actors / Person Works
+            Message::ActorsLoadMore => return self.load_actors_task(true),
+            Message::ActorsLoaded(res) => {
+                self.actors_loading = false;
+                match res {
+                    Ok((items, total, append)) => {
+                        let tasks = self.queue_images_for(&items, 280);
+                        if append {
+                            self.actors.extend(items);
+                        } else {
+                            self.actors = items;
+                        }
+                        self.actors_total = total;
+                        return Task::batch(tasks);
+                    }
+                    Err(e) => return self.handle_api_err("演员加载失败", e),
+                }
+            }
+            Message::PersonWorksLoaded(res) => match res {
+                Ok(items) => {
+                    let tasks = self.queue_images_for(&items, 440);
+                    self.person_works = items;
+                    return Task::batch(tasks);
+                }
+                Err(e) => self.toast = Toast::Error(format!("作品加载失败：{e}")),
+            },
+
+            // Detail
+            Message::DetailLoaded(res) => {
+                self.detail_loading = false;
+                match res {
+                    Ok((item, seasons, episodes)) => {
+                        let tasks = self.queue_detail_assets(&item, &episodes);
+                        self.detail_selected_source = item.media_sources.first().map(|s| s.id.clone());
+                        self.detail_selected_season = seasons.first().map(|s| s.id.clone());
+                        self.detail_item = Some(item);
+                        self.detail_seasons = seasons;
+                        self.detail_episodes = episodes;
+                        return Task::batch(tasks);
+                    }
+                    Err(e) => return self.handle_api_err("详情加载失败", e),
+                }
+            }
+            Message::DetailSelectMediaSource(sid) => {
+                self.detail_selected_source = Some(sid);
+            }
+            Message::DetailToggleOverviewExpanded => {
+                self.detail_overview_expanded = !self.detail_overview_expanded;
+            }
+            Message::DetailSearchTag(tag) => {
+                self.search_input = tag;
+                self.search_dropdown_open = false;
+                let pal = PeekPalette::for_preset(self.settings.theme_preset);
+                let (ga, gb) = pal.tab_ambient_pair(1, self.poster_accent);
+                let origin = [
+                    (self.motion.cursor_pos[0] / self.window_size.width.max(1.0)).clamp(0.05, 0.95),
+                    (self.motion.cursor_pos[1] / self.window_size.height.max(1.0)).clamp(0.05, 0.95),
+                ];
+                self.motion.start_radial_transition(origin, ga, gb, true);
+                if !matches!(self.page, Page::Search) {
+                    self.push_page(Page::Search);
+                }
+                self.current_scroll_y = 0.0;
+                self.motion.main_scroll.jump_to(0.0);
+                let reset_scroll = iced::widget::operation::scroll_to(
+                    iced::widget::Id::new("main_scroll"),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
+                let search_task = self.run_search_task();
+                return Task::batch([reset_scroll, search_task]);
+            }
+            Message::DetailTogglePlayed => {
+                if let (Some(sess), Some(item)) = (self.session.clone(), self.detail_item.as_mut()) {
+                    let new_val = !item.played;
+                    item.played = new_val;
+                    let id = item.id.clone();
+                    let client = self.client.clone();
+                    return Task::perform(
+                        async move {
+                            client
+                                .set_played(&sess, &id, new_val)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            Ok((id, new_val))
+                        },
+                        Message::PlayedToggled,
+                    );
+                }
+            }
+            Message::PlayedToggled(res) => match res {
+                Ok((_, played)) => {
+                    self.toast = Toast::status(if played { "已标记为观看" } else { "已标记为未看" });
+                }
+                Err(e) => self.toast = Toast::Error(format!("状态更新失败：{e}")),
+            },
+            Message::DetailSelectSeason(sid) => {
+                self.detail_selected_season = Some(sid.clone());
+                if let (Some(sess), Some(series)) = (self.session.clone(), self.detail_item.clone()) {
+                    let client = self.client.clone();
+                    return Task::perform(
+                        async move {
+                            client
+                                .fetch_episodes(&sess, &series.id, Some(&sid))
+                                .await
+                                .map_err(|e| e.to_string())
+                        },
+                        Message::EpisodesLoaded,
+                    );
+                }
+            }
+            Message::EpisodesLoaded(res) => match res {
+                Ok(eps) => {
+                    let mut tasks = Vec::new();
+                    for ep in &eps {
+                        if let Some(u) = ep.backdrop_uri.as_ref().or(ep.image_uri.as_ref()) {
+                            if let Some(t) = self.queue_url_image(u, 480) {
+                                tasks.push(t);
+                            }
+                        }
+                    }
+                    self.detail_episodes = eps;
+                    return Task::batch(tasks);
+                }
+                Err(e) => self.toast = Toast::Error(format!("剧集加载失败：{e}")),
+            },
+            Message::DetailPlayFromStart(item) => {
+                let src = self.detail_selected_source.clone();
+                return self.start_playback_task(item, Some(0), src);
+            }
+            Message::DetailPlayAt { item, start_ms } => {
+                let src = self.detail_selected_source.clone();
+                return self.start_playback_task(item, Some(start_ms), src);
+            }
+            Message::TriggerPlayPlaceholder(item) => {
+                let src = if self.detail_item.as_ref().is_some_and(|d| d.id == item.id) {
+                    self.detail_selected_source.clone()
+                } else {
+                    None
+                };
+                return self.start_playback_task(item, None, src);
+            }
+            Message::PlaybackPlanReady(res) => match res {
+                Ok((item, plan)) => {
+                    // Immediately enter immersive Page::Player and hide floating dock.
+                    if !matches!(self.page, Page::Player) {
+                        self.push_page(Page::Player);
+                    }
+                    self.active_item = Some(item.clone());
+                    self.active_title = Some(item.name.clone());
+                    self.player_paused = false;
+                    self.player_pos_ms = plan.start_position_ms;
+                    self.player_dur_ms = item.run_time_ms.unwrap_or(0);
+                    self.player_seek_preview_ms = None;
+                    self.player_popover = PlayerPopover::None;
+                    self.player_error = None;
+                    self.wake_player_hud();
+
+                    let token = self.session.as_ref().map(|s| s.access_token.as_str());
+                    if self.mpv_session.is_none() {
+                        match MpvRenderSession::new(None) {
+                            Ok(sess) => {
+                                println!(
+                                    "{{\"event\":\"mpv_render_session_ready\",\"mode\":\"{}\",\"fallback_reason\":{:?}}}",
+                                    sess.transport_mode().label(),
+                                    sess.fallback_reason()
+                                );
+                                self.video_frame = sess.mailbox().snapshot();
+                                self.mpv_session = Some(sess);
+                            }
+                            Err(e) => {
+                                self.player_error = Some(format!("libmpv Render API 初始化失败：{e}"));
+                                return Task::none();
+                            }
+                        }
+                    }
+
+                    let open_res = match self.mpv_session.as_ref() {
+                        Some(sess) => {
+                            let _ = sess.set_volume(if self.player_muted { 0.0 } else { self.player_volume });
+                            let _ = sess.set_speed(self.player_speed);
+                            sess.open_plan(&plan, token).map_err(|e| e.to_string())
+                        }
+                        None => Err("无法初始化 MpvRenderSession".into()),
+                    };
+                    if let Err(e) = open_res {
+                        self.player_error = Some(format!("播放启动失败：{e}"));
+                        return Task::none();
+                    }
+                    self.audio_session = ProcessAudioSession::try_bind_current_process();
+                    self.last_progress_report = Instant::now();
+                    let plan_clone = plan.clone();
+                    self.active_plan = Some(plan);
+                    self.update_smtc();
+                    if plan_clone.is_remote {
+                        if let Some(sess) = self.session.clone() {
+                            let client = self.client.clone();
+                            return Task::future(async move {
+                                let _ = client
+                                    .report_playback(
+                                        &sess,
+                                        "Sessions/Playing",
+                                        &plan_clone,
+                                        plan_clone.start_position_ms,
+                                        false,
+                                    )
+                                    .await;
+                            })
+                            .discard();
+                        }
+                    }
+                }
+                Err(e) => {
+                    if !matches!(self.page, Page::Player) {
+                        self.push_page(Page::Player);
+                    }
+                    self.player_error = Some(format!("播放计划失败：{e}"));
+                    self.wake_player_hud();
+                }
+            },
+            Message::PlayerRetry => {
+                if let Some(item) = self.active_item.clone() {
+                    self.player_error = None;
+                    return self.update(Message::TriggerPlayPlaceholder(item));
+                }
+            }
+            Message::PlayerTogglePause => {
+                self.player_paused = !self.player_paused;
+                self.wake_player_hud();
+                if let Some(sess) = &self.mpv_session {
+                    let _ = sess.set_paused(self.player_paused);
+                }
+                self.update_smtc();
+                return self.report_progress_if_remote(false);
+            }
+            Message::PlayerSeekDelta(delta) => {
+                self.wake_player_hud();
+                if let Some(sess) = &self.mpv_session {
+                    let _ = sess.seek_relative_sec(delta);
+                }
+            }
+            Message::PlayerSeekPreview(ms) => {
+                self.wake_player_hud();
+                self.player_seek_preview_ms = Some(ms);
+            }
+            Message::PlayerSeekCommit => {
+                self.wake_player_hud();
+                if let Some(ms) = self.player_seek_preview_ms.take() {
+                    return self.update(Message::PlayerSeekAbsMs(ms));
+                }
+            }
+            Message::PlayerSeekAbsMs(ms) => {
+                self.wake_player_hud();
+                self.player_pos_ms = ms;
+                if let Some(sess) = &self.mpv_session {
+                    let _ = sess.seek_absolute_ms(ms);
+                }
+                self.update_smtc();
+            }
+            Message::PlayerSelectAudio(id) => {
+                self.wake_player_hud();
+                if let Some(sess) = &self.mpv_session {
+                    let _ = sess.set_audio_track(id);
+                    self.player_tracks = sess.read_tracks();
+                }
+                self.player_popover = PlayerPopover::None;
+            }
+            Message::PlayerSelectSub(id) => {
+                self.wake_player_hud();
+                if let Some(sess) = &self.mpv_session {
+                    let _ = sess.set_subtitle_track(id);
+                    self.player_tracks = sess.read_tracks();
+                }
+                self.player_popover = PlayerPopover::None;
+            }
+            Message::PlayerPlayEpisode(ep) => {
+                return self.update(Message::TriggerPlayPlaceholder(ep));
+            }
+            Message::PlayerSetVolume(v) => {
+                self.wake_player_hud();
+                self.player_volume = v.clamp(0.0, 100.0);
+                if self.player_volume > 0.5 {
+                    self.player_muted = false;
+                }
+                self.apply_volume();
+            }
+            Message::PlayerAdjustVolume(delta) => {
+                let next = (self.player_volume + delta).clamp(0.0, 100.0);
+                return self.update(Message::PlayerSetVolume(next));
+            }
+            Message::PlayerToggleMute => {
+                self.wake_player_hud();
+                if self.player_muted {
+                    self.player_muted = false;
+                    self.player_volume = self.player_prev_volume.max(10.0);
+                } else {
+                    self.player_prev_volume = self.player_volume;
+                    self.player_muted = true;
+                }
+                self.apply_volume();
+            }
+            Message::PlayerSetSpeed(s) => {
+                self.wake_player_hud();
+                self.player_speed = s;
+                if let Some(sess) = &self.mpv_session {
+                    let _ = sess.set_speed(s);
+                }
+                self.player_popover = PlayerPopover::None;
+            }
+            Message::PlayerTogglePopover(pop) => {
+                self.wake_player_hud();
+                self.player_popover = if self.player_popover == pop {
+                    PlayerPopover::None
+                } else {
+                    pop
+                };
+            }
+            Message::PlayerToggleDiagnostics => {
+                self.wake_player_hud();
+                self.player_show_diag = !self.player_show_diag;
+                if self.player_show_diag {
+                    self.refresh_diag_text();
+                }
+            }
+            Message::PlayerToggleFullscreen => {
+                self.wake_player_hud();
+                self.player_fullscreen = !self.player_fullscreen;
+                self.sync_window_frame();
+                let mode = if self.player_fullscreen {
+                    window::Mode::Fullscreen
+                } else {
+                    window::Mode::Windowed
+                };
+                return window::oldest().and_then(move |id| window::set_mode(id, mode));
+            }
+            Message::PlayerVideoClicked => {
+                self.wake_player_hud();
+                self.player_popover = PlayerPopover::None;
+                let now = Instant::now();
+                if let Some(prev) = self.player_last_click {
+                    if now.duration_since(prev) <= Duration::from_millis(320) {
+                        self.player_last_click = None;
+                        return self.update(Message::PlayerToggleFullscreen);
+                    }
+                }
+                self.player_last_click = Some(now);
+                if self.active_plan.is_some() {
+                    return self.update(Message::PlayerTogglePause);
+                }
+            }
+            Message::PlayerEscape => {
+                if self.player_fullscreen {
+                    return self.update(Message::PlayerToggleFullscreen);
+                }
+                if self.player_popover != PlayerPopover::None {
+                    self.player_popover = PlayerPopover::None;
+                    self.wake_player_hud();
+                    return Task::none();
+                }
+                return self.update(Message::PlayerStop);
+            }
+            Message::PlayerWakeHud => {
+                self.wake_player_hud();
+            }
+            Message::PlayerFrameTick => {
+                if let Some(sess) = &self.mpv_session {
+                    let snap = sess.mailbox().snapshot();
+                    if snap.frame_seq != self.video_frame.frame_seq
+                        || snap.generation != self.video_frame.generation
+                    {
+                        self.video_frame = snap;
+                    }
+                }
+                // 2.5s auto-hide HUD while playing (stays visible when paused/popover/error/scrubbing).
+                let keep_open = self.player_paused
+                    || self.player_popover != PlayerPopover::None
+                    || self.player_error.is_some()
+                    || self.player_seek_preview_ms.is_some()
+                    || self.player_show_diag;
+                let target = if keep_open
+                    || self.player_hud_active_at.elapsed() < Duration::from_millis(2500)
+                {
+                    1.0
+                } else {
+                    0.0
+                };
+                self.player_hud_opacity += (target - self.player_hud_opacity) * 0.22;
+                if (target - self.player_hud_opacity).abs() < 0.01 {
+                    self.player_hud_opacity = target;
+                }
+            }
+            Message::PlayerTick => {
+                if let Some(sess) = &self.mpv_session {
+                    self.player_pos_ms = sess.position_ms();
+                    let dur = sess.duration_ms();
+                    if dur > 0 {
+                        self.player_dur_ms = dur;
+                    }
+                    self.player_paused = sess.is_paused();
+                    self.player_tracks = sess.read_tracks();
+                }
+                if self.audio_session.is_none() {
+                    self.audio_session = ProcessAudioSession::try_bind_current_process();
+                }
+                if self.player_show_diag {
+                    self.refresh_diag_text();
+                }
+                self.update_smtc();
+                if self.last_progress_report.elapsed() >= Duration::from_secs(10) {
+                    self.last_progress_report = Instant::now();
+                    return self.report_progress_if_remote(false);
+                }
+            }
+            Message::PlayerStop => {
+                if let Some(sess) = &self.mpv_session {
+                    let _ = sess.stop_and_clear();
+                    self.video_frame = sess.mailbox().snapshot();
+                }
+                let exit_fs = if self.player_fullscreen {
+                    self.player_fullscreen = false;
+                    self.sync_window_frame();
+                    window::oldest().and_then(|id| window::set_mode(id, window::Mode::Windowed))
+                } else {
+                    Task::none()
+                };
+                let stop_task = self.report_progress_if_remote(true);
+                self.active_plan = None;
+                self.active_item = None;
+                self.active_title = None;
+                self.player_show_diag = false;
+                self.player_diag_text.clear();
+                self.player_tracks.clear();
+                self.player_popover = PlayerPopover::None;
+                self.player_error = None;
+                self.player_seek_preview_ms = None;
+                if let Some(smtc) = &self.smtc {
+                    smtc.clear();
+                }
+                if matches!(self.page, Page::Player) {
+                    self.page = self.history_stack.pop().unwrap_or(Page::Tab(Tab::Home));
+                }
+                return Task::batch([exit_fs, stop_task]);
+            }
+
+            // Local library
+            Message::LocalNewNameChanged(s) => self.local_draft.edit_name(s),
+            Message::LocalNewPathChanged(s) => self.local_draft.edit_path(s),
+            Message::LocalPickFolder => {
+                if let Some(frame) = &self.window_frame {
+                    return self.local_draft.pick(frame.hwnd());
+                }
+                self.local_error = Some("主窗口尚未就绪，请稍后重试".into());
+            }
+            Message::LocalFolderPicked(result) => {
+                self.local_draft.finish_pick(result, &mut self.local_error);
+            }
+            Message::LocalAddLibrary => {
+                if self.local_draft.picking {
+                    return Task::none();
+                }
+                let name = self.local_draft.name().trim().to_owned();
+                let path = self.local_draft.path.trim().to_owned();
+                if name.is_empty() || !std::path::Path::new(&path).is_absolute() {
+                    self.local_error = Some("请填写名称和绝对路径".into());
+                    return Task::none();
+                }
+                let lib = LocalMediaLibrary {
+                    id: format!("local-{}", now_millis()),
+                    name,
+                    path,
+                    added_at: format!("{}", now_millis()),
+                };
+                match peek_local::browse_directory(&lib, None) {
+                    Ok(_) => {
+                        if let Err(e) = self.storage.upsert_local_library(&lib) {
+                            self.local_error = Some(format!("无法保存本地目录：{e}"));
+                            return Task::none();
+                        }
+                        self.local_libraries = self.storage.list_local_libraries().unwrap_or_default();
+                        self.local_draft = LibraryDraft::default();
+                        self.local_error = None;
+                    }
+                    Err(e) => self.local_error = Some(e.to_string()),
+                }
+            }
+            Message::LocalRemoveLibrary(id) => {
+                let _ = self.storage.remove_local_library(&id);
+                self.local_libraries = self.storage.list_local_libraries().unwrap_or_default();
+            }
+            Message::LocalOpenRoot(lib) => {
+                self.local_strm_preview = None;
+                match peek_local::browse_directory(&lib, None) {
+                    Ok(entries) => {
+                        let tasks = self.queue_images_for(&entries, 440);
+                        self.local_current_dir = Some(lib.path.clone());
+                        self.local_active_root = Some(lib);
+                        self.local_entries = entries;
+                        self.local_error = None;
+                        return Task::batch(tasks);
+                    }
+                    Err(e) => self.local_error = Some(e.to_string()),
+                }
+            }
+            Message::LocalOpenFolder(path) => {
+                if let Some(root) = self.local_active_root.clone() {
+                    self.local_strm_preview = None;
+                    match peek_local::browse_directory(&root, Some(std::path::Path::new(&path))) {
+                        Ok(entries) => {
+                            let tasks = self.queue_images_for(&entries, 440);
+                            self.local_current_dir = Some(path);
+                            self.local_entries = entries;
+                            self.local_error = None;
+                            return Task::batch(tasks);
+                        }
+                        Err(e) => self.local_error = Some(e.to_string()),
+                    }
+                }
+            }
+            Message::LocalNavigateUp => {
+                if let Some(root) = self.local_active_root.clone() {
+                    let cur = self.local_current_dir.as_deref().unwrap_or(&root.path);
+                    let root_p = std::path::Path::new(&root.path);
+                    let cur_p = std::path::Path::new(cur);
+                    if cur_p == root_p {
+                        self.local_active_root = None;
+                        self.local_current_dir = None;
+                        self.local_entries.clear();
+                    } else if let Some(parent) = cur_p.parent() {
+                        if let Ok(entries) = peek_local::browse_directory(&root, Some(parent)) {
+                            self.local_current_dir = Some(parent.display().to_string());
+                            self.local_entries = entries;
+                        }
+                    }
+                }
+            }
+            Message::LocalResolveStrm(path) => {
+                if let Some(root) = &self.local_active_root {
+                    match peek_local::parse_strm_file(root, std::path::Path::new(&path)) {
+                        Ok(target) => self.local_strm_preview = Some(format!("{target:?}")),
+                        Err(e) => self.local_error = Some(e.to_string()),
+                    }
+                }
+            }
+
+            // Settings
+            Message::QuickConnectStart => {
+                let Some(srv) = self.discovered.clone() else {
+                    return Task::none();
+                };
+                self.qc_modal_open = true;
+                self.qc_busy = true;
+                self.qc_status = "正在向服务器申请验证码...".into();
+                let client = self.client.clone();
+                let dev = self.device_id.clone();
+                return Task::perform(
+                    async move {
+                        client
+                            .initiate_quick_connect(&srv, &dev)
+                            .await
+                            .map(|st| (st.secret, st.code))
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::QuickConnectStarted,
+                );
+            }
+            Message::QuickConnectStarted(res) => {
+                self.qc_busy = false;
+                match res {
+                    Ok((secret, code)) => {
+                        self.qc_secret = Some(secret);
+                        self.qc_code = Some(code);
+                        self.qc_status = "请在手机/网页端输入验证码，等待授权...".into();
+                    }
+                    Err(e) => {
+                        self.qc_status = format!("Quick Connect 不可用：{e}");
+                    }
+                }
+            }
+            Message::QuickConnectTick => {
+                if let (Some(srv), Some(secret)) = (self.discovered.clone(), self.qc_secret.clone()) {
+                    let client = self.client.clone();
+                    let dev = self.device_id.clone();
+                    return Task::perform(
+                        async move {
+                            client
+                                .poll_quick_connect(&srv, &secret, &dev)
+                                .await
+                                .map(|st| st.authenticated)
+                                .map_err(|e| e.to_string())
+                        },
+                        Message::QuickConnectPolled,
+                    );
+                }
+            }
+            Message::QuickConnectPolled(res) => match res {
+                Ok(true) => {
+                    if let (Some(srv), Some(secret)) = (self.discovered.clone(), self.qc_secret.clone()) {
+                        self.qc_status = "已授权，正在交换会话凭据...".into();
+                        let client = self.client.clone();
+                        let dev = self.device_id.clone();
+                        return Task::perform(
+                            async move {
+                                client
+                                    .authenticate_quick_connect(&srv, &secret, &dev)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            },
+                            Message::QuickConnectAuthDone,
+                        );
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => self.qc_status = format!("轮询异常：{e}"),
+            },
+            Message::QuickConnectAuthDone(res) => {
+                self.qc_modal_open = false;
+                self.qc_secret = None;
+                self.qc_code = None;
+                return self.update(Message::SignedIn(res));
+            }
+            Message::QuickConnectCancel => {
+                self.qc_modal_open = false;
+                self.qc_secret = None;
+                self.qc_code = None;
+                self.qc_busy = false;
+            }
+            Message::LibrarySetDensity(d) => {
+                self.lib_density = d;
+            }
+            Message::LibraryToggleBulkMode => {
+                self.lib_bulk_mode = !self.lib_bulk_mode;
+                if !self.lib_bulk_mode {
+                    self.lib_selected.clear();
+                }
+            }
+            Message::LibraryToggleSelect(id) => {
+                if !self.lib_selected.remove(&id) {
+                    self.lib_selected.insert(id);
+                }
+            }
+            Message::LibrarySelectAll => {
+                for item in &self.lib_items {
+                    self.lib_selected.insert(item.id.clone());
+                }
+            }
+            Message::LibraryBulkFavorite(fav) => {
+                let Some(sess) = self.session.clone() else {
+                    return Task::none();
+                };
+                let ids: Vec<String> = self.lib_selected.iter().cloned().collect();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                let client = self.client.clone();
+                for it in &mut self.lib_items {
+                    if self.lib_selected.contains(&it.id) {
+                        it.favorite = fav;
+                    }
+                }
+                self.lib_bulk_mode = false;
+                self.lib_selected.clear();
+                return Task::perform(
+                    async move {
+                        let mut ok = 0usize;
+                        for id in &ids {
+                            if client.set_favorite(&sess, id, fav).await.is_ok() {
+                                ok += 1;
+                            }
+                        }
+                        Ok(format!("已批量更新收藏状态：{ok}/{}", ids.len()))
+                    },
+                    Message::LibraryBulkDone,
+                );
+            }
+            Message::LibraryBulkPlayed(played) => {
+                let Some(sess) = self.session.clone() else {
+                    return Task::none();
+                };
+                let ids: Vec<String> = self.lib_selected.iter().cloned().collect();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                let client = self.client.clone();
+                for it in &mut self.lib_items {
+                    if self.lib_selected.contains(&it.id) {
+                        it.played = played;
+                    }
+                }
+                self.lib_bulk_mode = false;
+                self.lib_selected.clear();
+                return Task::perform(
+                    async move {
+                        let mut ok = 0usize;
+                        for id in &ids {
+                            if client.set_played(&sess, id, played).await.is_ok() {
+                                ok += 1;
+                            }
+                        }
+                        Ok(format!("已批量更新观看状态：{ok}/{}", ids.len()))
+                    },
+                    Message::LibraryBulkDone,
+                );
+            }
+            Message::LibraryBulkDone(res) => match res {
+                Ok(msg) => self.toast = Toast::status(msg),
+                Err(e) => self.toast = Toast::Error(format!("批量操作失败：{e}")),
+            },
+            Message::SimilarLoaded(res) => {
+                if let Ok(items) = res {
+                    let tasks = self.queue_images_for(&items, 440);
+                    self.detail_similar = items;
+                    return Task::batch(tasks);
+                }
+            }
+            Message::HeroHover(hov) => {
+                self.hero_hovered = hov;
+            }
+            Message::HeroAutoTick => {
+                if matches!(self.page, Page::Tab(Tab::Home)) && !self.hero_hovered {
+                    let len = self.hero_items().len();
+                    if len > 1 {
+                        let next = (self.hero_index + 1) % len;
+                        return self.update(Message::HeroSelect(next));
+                    }
+                }
+            }
+            Message::SetThemePreset(preset) => {
+                self.settings.theme_preset = preset;
+                let pal = PeekPalette::for_preset(preset);
+                let (ga, gb) = pal.tab_ambient_pair(self.motion.dock_active_slot, self.poster_accent);
+                self.motion.set_ambient_target(ga, gb);
+                let _ = self.storage.save_playback_settings(&self.settings);
+            }
+            Message::SetBitrate(b) => {
+                self.settings.max_streaming_bitrate = b;
+                let _ = self.storage.save_playback_settings(&self.settings);
+            }
+            Message::SetHwdec(m) => {
+                self.settings.hardware_decoding_mode = m;
+                let _ = self.storage.save_playback_settings(&self.settings);
+            }
+            Message::ClearCache => {
+                let _ = self.storage.cache_clear(false);
+                self.image_cache.clear_memory();
+                self.image_handles.clear();
+                self.cache_count = self.storage.cache_count().unwrap_or(0);
+                self.toast = Toast::status("已清理媒体与图片内存缓存");
+            }
+
+            // Images
+            Message::ImageLoaded(key, payload) => {
+                let (handle, accent) = match payload {
+                    Some((h, rgb)) => (Some(h), Some(rgb)),
+                    None => (None, None),
+                };
+                let evicted = self.image_cache.finish_fetch(key.clone(), handle.clone(), accent);
+                for old in evicted {
+                    self.image_handles.remove(&old);
+                }
+                if let Some(h) = handle {
+                    self.image_handles.insert(key.clone(), h);
+                }
+                if let Some(rgb) = accent {
+                    let matches_hero = self
+                        .hero_items()
+                        .get(self.hero_index)
+                        .and_then(|it| it.image_uri.as_ref())
+                        .map(|u| cache_key_for_url(u) == key)
+                        .unwrap_or(false);
+                    if self.poster_accent.is_none() || matches_hero {
+                        self.poster_accent = Some(rgb);
+                        if matches!(self.page, Page::Tab(Tab::Home)) {
+                            let pal = PeekPalette::for_preset(self.settings.theme_preset);
+                            let (ga, gb) = pal.tab_ambient_pair(0, Some(rgb));
+                            self.motion.set_ambient_target(ga, gb);
+                        }
+                    }
+                }
+            }
+
+            // Phase 6 UI/UX & Motion
+            Message::MotionTick => {
+                let on_tab_page = matches!(self.page, Page::Tab(_));
+                let scroll_updates = self.motion.tick(Instant::now(), on_tab_page);
+                if self.motion.dock_scrubbing
+                    || self
+                        .motion
+                        .dock_zoom
+                        .iter()
+                        .any(|z| z.target > 0.0 || z.value > 0.001)
+                {
+                    self.track_dock_pointer();
+                }
+                if !scroll_updates.is_empty() {
+                    let mut tasks = Vec::with_capacity(scroll_updates.len());
+                    for (id, axis, offset) in scroll_updates {
+                        match axis {
+                            crate::motion::ScrollAxis::Vertical => {
+                                self.current_scroll_y = offset.max(0.0);
+                                self.sync_detail_poster();
+                                tasks.push(iced::widget::operation::scroll_to(
+                                    iced::widget::Id::new(id),
+                                    iced::widget::scrollable::AbsoluteOffset {
+                                        x: 0.0,
+                                        y: offset,
+                                    },
+                                ));
+                            }
+                            crate::motion::ScrollAxis::Horizontal => {
+                                self.home_rail_offsets.insert(id, offset);
+                                tasks.push(iced::widget::operation::scroll_to(
+                                    iced::widget::Id::new(id),
+                                    iced::widget::scrollable::AbsoluteOffset {
+                                        x: offset,
+                                        y: 0.0,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    return Task::batch(tasks);
+                }
+            }
+            Message::CursorMoved(pos) => {
+                self.motion.cursor_pos = pos;
+                self.track_dock_pointer();
+            }
+            Message::DockPointerLost => {
+                self.motion.cancel_dock_pointer();
+                self.motion.set_rail_hovered(None);
+                self.motion.set_card_hovered(None);
+                self.motion.set_card_pressed(None);
+            }
+            Message::PointerPressed => {
+                let pos = self.motion.cursor_pos;
+                if self.dock_accepts_pointer()
+                    && self.motion.dock_layout(self.window_size, self.compact_dock).contains(pos)
+                {
+                    self.motion.begin_dock_press(pos[0]);
+                }
+            }
+            Message::PointerReleased => {
+                self.motion.set_card_pressed(None);
+                if let Some(slot) = self.motion.finish_dock_scrub(self.dock_accepts_pointer()) {
+                    let tab = dock::ITEMS[slot].0;
+                    if !matches!(self.page, Page::Tab(t) if t == tab) {
+                        return self.update(Message::SwitchTab(tab));
+                    }
+                }
+            }
+            Message::PageScrolled { y, max_y } => {
+                self.current_scroll_y = y.max(0.0);
+                self.motion.main_scroll.on_viewport_reported(y, max_y);
+                self.sync_detail_poster();
+            }
+            Message::SmoothScrollWheel {
+                id,
+                axis,
+                delta_px,
+                max_extent,
+                is_wheel,
+            } => {
+                match axis {
+                    crate::motion::ScrollAxis::Horizontal => {
+                        self.home_rail_max_extents.insert(id, max_extent);
+                    }
+                    crate::motion::ScrollAxis::Vertical => {}
+                }
+                self.motion.scroll_wheel(id, axis, delta_px, max_extent, is_wheel);
+                if std::env::var_os("PEEK_DEBUG_SCROLL").is_some() {
+                    let sp = match axis {
+                        crate::motion::ScrollAxis::Vertical => self.motion.main_scroll,
+                        crate::motion::ScrollAxis::Horizontal => {
+                            self.motion.rail_springs.get(id).copied().unwrap_or_default()
+                        }
+                    };
+                    eprintln!(
+                        "[scroll_wheel] id={} axis={:?} delta_px={:.1} max={:.1} is_wheel={} pos={:.2} target={:.2} overscroll={:.2} active={}",
+                        id, axis, delta_px, max_extent, is_wheel, sp.pos, sp.target, sp.overscroll, sp.active
+                    );
+                }
+            }
+            Message::ShiftModifierChanged(held) => {
+                self.shift_held = held;
+            }
+            Message::CardHovered(id) => {
+                self.motion.set_card_hovered(id);
+            }
+            Message::CardPressed(id) => {
+                self.motion.set_card_pressed(id);
+            }
+            Message::RailHovered(id) => {
+                self.motion.set_rail_hovered(id);
+            }
+            Message::HeroSelect(idx) => {
+                let hero_list = self.hero_items();
+                if !hero_list.is_empty() {
+                    let clamped = idx % hero_list.len();
+                    self.hero_index = clamped;
+                    if let Some(uri) = &hero_list[clamped].image_uri {
+                        if let Some(rgb) = self.image_cache.accent_for(&cache_key_for_url(uri)) {
+                            self.poster_accent = Some(rgb);
+                            let pal = PeekPalette::for_preset(self.settings.theme_preset);
+                            let (ga, gb) = pal.tab_ambient_pair(0, Some(rgb));
+                            self.motion.set_ambient_target(ga, gb);
+                        }
+                    }
+                }
+            }
+            Message::RailScrolled { rail_id, x, max_x } => {
+                self.home_rail_offsets.insert(rail_id, x);
+                self.home_rail_max_extents.insert(rail_id, max_x);
+                self.motion
+                    .rail_springs
+                    .entry(rail_id)
+                    .or_default()
+                    .on_viewport_reported(x, max_x);
+            }
+            Message::RailScroll { rail_id, delta_x } => {
+                let max_x = self
+                    .home_rail_max_extents
+                    .get(rail_id)
+                    .copied()
+                    .unwrap_or(4000.0);
+                let cur_x = self.home_rail_offsets.get(rail_id).copied().unwrap_or(0.0);
+                let spring = self.motion.rail_springs.entry(rail_id).or_default();
+                if !spring.active {
+                    spring.pos = cur_x;
+                    spring.target = cur_x;
+                    spring.max_extent = max_x;
+                }
+                self.motion.scroll_rail_by(rail_id, delta_x, max_x);
+            }
+
+            Message::ClearToast => self.toast = Toast::Hidden,
+            Message::ToastExpired(deadline) => self.toast.expire(deadline),
+        }
+        Task::none()
+    }
+
+    fn push_page(&mut self, next: Page) {
+        self.history_stack.push(self.page.clone());
+        self.page = next;
+    }
+
+    fn load_home_task(&mut self) -> Task<Message> {
+        let Some(sess) = self.session.clone() else {
+            return Task::none();
+        };
+        self.home_loading = true;
+        let client = self.client.clone();
+        Task::perform(
+            async move {
+                let views = client
+                    .fetch_views(&sess)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let resume = client.fetch_resumable(&sess, 12).await.unwrap_or_default();
+                let mut shelves = Vec::new();
+                for v in views.iter().take(4) {
+                    let ct = v.collection_type.as_deref().unwrap_or("");
+                    if !ct.is_empty() && ct != "movies" && ct != "mixed" {
+                        continue;
+                    }
+                    let items = client
+                        .fetch_latest_movies(&sess, &v.id, 12)
+                        .await
+                        .unwrap_or_default();
+                    if !items.is_empty() {
+                        shelves.push(LibraryShelf {
+                            title: format!("最近添加 · {}", v.name),
+                            items,
+                        });
+                    }
+                }
+                Ok((resume, shelves, views))
+            },
+            Message::HomeLoaded,
+        )
+    }
+
+    fn load_library_task(&mut self, append: bool) -> Task<Message> {
+        let Some(sess) = self.session.clone() else {
+            return Task::none();
+        };
+        self.lib_loading = true;
+        let start_index = if append { self.lib_items.len() } else { 0 };
+        let year = self.lib_year.trim().parse::<i32>().ok();
+        let search_term = {
+            let t = self.lib_search.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        };
+        let query = MediaLibraryQuery {
+            parent_id: self.lib_parent_id.clone(),
+            search_term,
+            sort: self.lib_sort,
+            kind_filter: self.lib_kind,
+            status_filter: self.lib_status,
+            year,
+            start_index,
+            limit: 36,
+        };
+        let client = self.client.clone();
+        Task::perform(
+            async move {
+                let page = client
+                    .fetch_items(&sess, &query)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok((page.items, page.total_count, append))
+            },
+            Message::LibraryLoaded,
+        )
+    }
+
+    fn run_search_task(&mut self) -> Task<Message> {
+        let Some(sess) = self.session.clone() else {
+            return Task::none();
+        };
+        let term = self.search_input.trim().to_string();
+        if term.is_empty() {
+            return Task::none();
+        }
+        let _ = self.storage.record_search(&term, 16);
+        self.search_history = self.storage.list_search_history().unwrap_or_default();
+        self.search_loading = true;
+        let query = MediaLibraryQuery {
+            search_term: Some(term),
+            limit: 36,
+            ..Default::default()
+        };
+        let client = self.client.clone();
+        Task::perform(
+            async move {
+                client
+                    .fetch_items(&sess, &query)
+                    .await
+                    .map(|p| p.items)
+                    .map_err(|e| e.to_string())
+            },
+            Message::SearchLoaded,
+        )
+    }
+
+    fn load_favorites_task(&mut self) -> Task<Message> {
+        let Some(sess) = self.session.clone() else {
+            return Task::none();
+        };
+        self.favorites_loading = true;
+        let client = self.client.clone();
+        Task::perform(
+            async move {
+                client
+                    .fetch_favorites(&sess, 0, 60)
+                    .await
+                    .map(|p| p.items)
+                    .map_err(|e| e.to_string())
+            },
+            Message::FavoritesLoaded,
+        )
+    }
+
+    fn load_actors_task(&mut self, append: bool) -> Task<Message> {
+        let Some(sess) = self.session.clone() else {
+            return Task::none();
+        };
+        self.actors_loading = true;
+        let start = if append { self.actors.len() } else { 0 };
+        let client = self.client.clone();
+        Task::perform(
+            async move {
+                let page = client
+                    .fetch_actors(&sess, start, 36)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok((page.items, page.total_count, append))
+            },
+            Message::ActorsLoaded,
+        )
+    }
+
+    fn start_playback_task(
+        &mut self,
+        item: MediaItem,
+        start_ms_override: Option<u64>,
+        media_source_id: Option<String>,
+    ) -> Task<Message> {
+        if !self.mpv_available {
+            self.toast = Toast::Error("未找到 libmpv-2.dll，请将其放在可执行文件同目录".into());
+            return Task::none();
+        }
+        if item.is_local() {
+            let path_s = item.source_path.clone().unwrap_or_default();
+            let is_strm = item.container.as_deref() == Some("strm");
+            let url_res = if is_strm {
+                self.local_active_root
+                    .as_ref()
+                    .ok_or_else(|| "未选择本地库根目录".to_string())
+                    .and_then(|root| {
+                        peek_local::parse_strm_file(root, std::path::Path::new(&path_s))
+                            .map(|t| match t {
+                                peek_local::StrmTarget::RemoteUrl(u) => u.to_string(),
+                                peek_local::StrmTarget::LocalPath(p) => p.display().to_string(),
+                            })
+                            .map_err(|e| e.to_string())
+                    })
+            } else {
+                Ok(path_s)
+            };
+            let hwdec = self.settings.hardware_decoding_mode;
+            let start_pos = start_ms_override.unwrap_or(0);
+            let item_clone = item.clone();
+            return Task::perform(
+                async move {
+                    let stream_url = url_res?;
+                    Ok((
+                        item_clone.clone(),
+                        PlaybackPlan {
+                            item_id: item_clone.id,
+                            media_source_id: None,
+                            play_session_id: None,
+                            method: if is_strm {
+                                PlaybackMethod::LocalStrm
+                            } else {
+                                PlaybackMethod::LocalFile
+                            },
+                            stream_url,
+                            start_position_ms: start_pos,
+                            hwdec,
+                            is_remote: false,
+                        },
+                    ))
+                },
+                Message::PlaybackPlanReady,
+            );
+        }
+
+        let Some(sess) = self.session.clone() else {
+            self.toast = Toast::Error("请先登录服务器".into());
+            return Task::none();
+        };
+        let client = self.client.clone();
+        let settings = self.settings.clone();
+        let item_id = item.id.clone();
+        let start_ms = start_ms_override.unwrap_or(item.resume_position_ms);
+        return Task::perform(
+            async move {
+                let plan = client
+                    .resolve_playback_plan_for_source(
+                        &sess,
+                        &item_id,
+                        media_source_id.as_deref(),
+                        start_ms,
+                        &settings,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok((item, plan))
+            },
+            Message::PlaybackPlanReady,
+        );
+    }
+
+    fn queue_url_image(&mut self, url: &url::Url, max_w: u32) -> Option<Task<Message>> {
+        let key = cache_key_for_url(url);
+        if !self.image_cache.begin_fetch(&key) {
+            return None;
+        }
+        let url_owned = url.clone();
+        let client = self.client.clone();
+        let sess = self.session.clone();
+        let disk_dir = self.image_cache.disk_dir().to_path_buf();
+        let key_clone = key.clone();
+        Some(Task::perform(
+            async move {
+                let h = load_image_rgba(client, sess, disk_dir, url_owned, key_clone.clone(), max_w).await;
+                (key_clone, h)
+            },
+            |(k, h)| Message::ImageLoaded(k, h),
+        ))
+    }
+
+    fn queue_detail_assets(&mut self, item: &MediaItem, episodes: &[MediaItem]) -> Vec<Task<Message>> {
+        let mut tasks = Vec::new();
+        if let Some(u) = &item.image_uri {
+            if let Some(t) = self.queue_url_image(u, 440) {
+                tasks.push(t);
+            }
+        }
+        if let Some(u) = &item.backdrop_uri {
+            if let Some(t) = self.queue_url_image(u, 1200) {
+                tasks.push(t);
+            }
+        }
+        for person in item.people.iter().take(24) {
+            if let Some(u) = &person.image_uri {
+                if let Some(t) = self.queue_url_image(u, 240) {
+                    tasks.push(t);
+                }
+            }
+        }
+        for ep in episodes {
+            if let Some(u) = ep.backdrop_uri.as_ref().or(ep.image_uri.as_ref()) {
+                if let Some(t) = self.queue_url_image(u, 480) {
+                    tasks.push(t);
+                }
+            }
+        }
+        tasks
+    }
+
+    fn queue_images_for(&mut self, items: &[MediaItem], max_w: u32) -> Vec<Task<Message>> {
+        let mut tasks = Vec::new();
+        for item in items {
+            if let Some(url) = &item.image_uri {
+                if let Some(t) = self.queue_url_image(url, max_w) {
+                    tasks.push(t);
+                }
+            }
+        }
+        tasks
+    }
+
+    fn handle_api_err(&mut self, ctx: &str, err: String) -> Task<Message> {
+        if err.contains("会话已失效") {
+            return self.update(Message::SessionExpired);
+        }
+        self.toast = Toast::Error(format!("{ctx}：{err}"));
+        Task::none()
+    }
+
+    fn wake_player_hud(&mut self) {
+        self.player_hud_active_at = Instant::now();
+        if self.player_hud_opacity < 1.0 {
+            self.player_hud_opacity = 1.0;
+        }
+    }
+
+    fn apply_volume(&self) {
+        let effective = if self.player_muted {
+            0.0
+        } else {
+            self.player_volume
+        };
+        if let Some(audio) = &self.audio_session {
+            let _ = audio.set_volume((effective / 100.0) as f32);
+        } else if let Some(sess) = &self.mpv_session {
+            let _ = sess.set_volume(effective);
+        }
+    }
+
+    fn is_loading_view(&self) -> bool {
+        match self.page {
+            Page::Tab(Tab::Home) => {
+                self.home_loading && self.resume_items.is_empty() && self.home_shelves.is_empty()
+            }
+            Page::Tab(Tab::Library) => self.lib_loading && self.lib_items.is_empty(),
+            Page::Tab(Tab::Favorites) => self.favorites_loading && self.favorites.is_empty(),
+            Page::Tab(Tab::Actors) => self.actors_loading && self.actors.is_empty(),
+            Page::Search => self.search_loading && self.search_results.is_empty(),
+            _ => false,
+        }
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let geometry = window::events().filter_map(|(_, event)| match event {
+            window::Event::Moved(_) => Some(Message::WindowMoved),
+            window::Event::Resized(size) => Some(Message::WindowResized(size)),
+            window::Event::Rescaled(scale) => Some(Message::WindowScaleFactor(scale)),
+            _ => None,
+        });
+        let keys_global = keyboard::listen().filter_map(|event| match event {
+            keyboard::Event::ModifiersChanged(modifiers) => {
+                Some(Message::ShiftModifierChanged(modifiers.contains(Modifiers::SHIFT)))
+            }
+            keyboard::Event::KeyPressed { key, modifiers, .. }
+                if modifiers.contains(Modifiers::CTRL) =>
+            {
+                match key {
+                    Key::Character(ref c) if c.eq_ignore_ascii_case("f") => Some(Message::ToggleSearchDropdown),
+                    Key::Character(ref c) if c.eq_ignore_ascii_case("b") => Some(Message::ToggleCompactDock),
+                    Key::Character(ref c) if c == "1" => Some(Message::SwitchTab(Tab::Home)),
+                    Key::Character(ref c) if c == "2" => Some(Message::SwitchTab(Tab::Library)),
+                    Key::Character(ref c) if c == "3" => Some(Message::SwitchTab(Tab::Favorites)),
+                    Key::Character(ref c) if c == "4" => Some(Message::SwitchTab(Tab::Actors)),
+                    Key::Character(ref c) if c == "5" => Some(Message::SwitchTab(Tab::Local)),
+                    Key::Character(ref c) if c == "6" => Some(Message::SwitchTab(Tab::Settings)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+
+        let pointer = iced::event::listen_with(|event, _status, _window| match event {
+            iced::Event::Mouse(mouse::Event::CursorLeft)
+            | iced::Event::Window(window::Event::Unfocused) => Some(Message::DockPointerLost),
+            iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                Some(Message::CursorMoved([position.x, position.y]))
+            }
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                Some(Message::PointerPressed)
+            }
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                Some(Message::PointerReleased)
+            }
+            _ => None,
+        });
+        let mut subs = vec![geometry, keys_global, pointer];
+        subs.extend(self.toast.timeout());
+        if self.motion.is_active() {
+            subs.push(
+                iced::time::every(Duration::from_millis(16)).map(|_| Message::MotionTick),
+            );
+        } else if self.is_loading_view() {
+            // Gentle 30fps breathing wave strictly while skeleton cards are visible.
+            subs.push(
+                iced::time::every(Duration::from_millis(33)).map(|_| Message::MotionTick),
+            );
+        }
+        if self.qc_modal_open && self.qc_secret.is_some() {
+            subs.push(
+                iced::time::every(Duration::from_secs(3)).map(|_| Message::QuickConnectTick),
+            );
+        }
+        if matches!(self.page, Page::Tab(Tab::Home)) && self.hero_items().len() > 1 && !self.hero_hovered {
+            subs.push(
+                iced::time::every(Duration::from_secs(5)).map(|_| Message::HeroAutoTick),
+            );
+        }
+
+        if matches!(self.page, Page::Player) {
+            let keys_playing = keyboard::listen().filter_map(|event| match event {
+                keyboard::Event::KeyPressed { key, modifiers, .. } => match key {
+                    Key::Named(Named::Escape) => Some(Message::PlayerEscape),
+                    Key::Named(Named::Space) => Some(Message::PlayerTogglePause),
+                    Key::Named(Named::ArrowLeft) => Some(Message::PlayerSeekDelta(
+                        if modifiers.contains(Modifiers::SHIFT) { -30.0 } else { -10.0 },
+                    )),
+                    Key::Named(Named::ArrowRight) => Some(Message::PlayerSeekDelta(
+                        if modifiers.contains(Modifiers::SHIFT) { 30.0 } else { 10.0 },
+                    )),
+                    Key::Named(Named::ArrowUp) => Some(Message::PlayerAdjustVolume(5.0)),
+                    Key::Named(Named::ArrowDown) => Some(Message::PlayerAdjustVolume(-5.0)),
+                    Key::Named(Named::F11) => Some(Message::PlayerToggleFullscreen),
+                    Key::Character(ref c) if c.eq_ignore_ascii_case("f") => {
+                        Some(Message::PlayerToggleFullscreen)
+                    }
+                    Key::Character(ref c) if c.eq_ignore_ascii_case("m") => {
+                        Some(Message::PlayerToggleMute)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+            let wheel_vol = iced::event::listen_with(|event, _status, _window| match event {
+                iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                    let dy = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => y,
+                        mouse::ScrollDelta::Pixels { y, .. } => y / 30.0,
+                    };
+                    if dy.abs() > 0.1 {
+                        Some(Message::PlayerAdjustVolume(if dy > 0.0 { 5.0 } else { -5.0 }))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            });
+            subs.push(keys_playing);
+            subs.push(wheel_vol);
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::PlayerFrameTick));
+            if self.active_plan.is_some() {
+                subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::PlayerTick));
+            }
+        } else if self.search_dropdown_open
+            || self.shortcuts_modal_open
+            || self.context_menu.is_some()
+            || self.confirm_remove_local.is_some()
+            || self.lib_sort_menu_open
+            || self.lib_filter_dialog_open
+        {
+            let keys_close = keyboard::listen().filter_map(|event| match event {
+                keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Escape),
+                    ..
+                } => Some(Message::CloseOverlays),
+                _ => None,
+            });
+            subs.push(keys_close);
+        } else {
+            let keys_nav = keyboard::listen().filter_map(|event| match event {
+                keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Escape),
+                    ..
+                } => Some(Message::GoBack),
+                _ => None,
+            });
+            subs.push(keys_nav);
+        }
+        Subscription::batch(subs)
+    }
+
+    fn hero_items(&self) -> Vec<MediaItem> {
+        let mut out = Vec::new();
+        for item in &self.resume_items {
+            if out.len() >= 5 {
+                break;
+            }
+            out.push(item.clone());
+        }
+        if out.len() < 5 {
+            for shelf in &self.home_shelves {
+                for item in &shelf.items {
+                    if out.len() >= 5 {
+                        break;
+                    }
+                    if !out.iter().any(|x: &MediaItem| x.id == item.id) {
+                        out.push(item.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn refresh_diag_text(&mut self) {
+        if let Some(sess) = &self.mpv_session {
+            let d = sess.runtime().read_safe_diagnostics();
+            self.player_diag_text = format!(
+                "{} / {} | hwdec={} | {}x{} {:.1}fps | drop={} | cache={:.1}s",
+                d.video_codec, d.audio_codec, d.hwdec_current, d.width, d.height, d.fps, d.dropped_frames, d.cache_sec
+            );
+        }
+    }
+
+    fn update_smtc(&self) {
+        if let (Some(smtc), Some(title)) = (&self.smtc, &self.active_title) {
+            smtc.update(&SmtcMetadata {
+                title: title.clone(),
+                subtitle: "PEeK".into(),
+                playing: !self.player_paused,
+                position_ms: self.player_pos_ms,
+                duration_ms: self.player_dur_ms,
+            });
+        }
+    }
+
+    fn report_progress_if_remote(&self, stopped: bool) -> Task<Message> {
+        let (Some(plan), Some(sess)) = (self.active_plan.clone(), self.session.clone()) else {
+            return Task::none();
+        };
+        if !plan.is_remote {
+            return Task::none();
+        }
+        let endpoint = if stopped {
+            "Sessions/Playing/Stopped"
+        } else {
+            "Sessions/Playing/Progress"
+        };
+        let pos = self.player_pos_ms;
+        let paused = self.player_paused;
+        let client = self.client.clone();
+        Task::future(async move {
+            let _ = client.report_playback(&sess, endpoint, &plan, pos, paused).await;
+        })
+        .discard()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let palette = PeekPalette::for_preset(self.settings.theme_preset);
+        views::build_app(ViewState {
+            palette,
+            rounded_window: self.window_frame.as_ref().is_some_and(WindowFrame::is_rounded),
+            window_size: self.window_size,
+            compact_dock: self.compact_dock,
+            page: &self.page,
+            session: self.session.as_ref(),
+            saved_servers: &self.saved_servers,
+            settings: &self.settings,
+            backend: &self.backend,
+            cache_count: self.cache_count,
+            toast: self.toast.text(),
+            search_dropdown_open: self.search_dropdown_open,
+            shortcuts_modal_open: self.shortcuts_modal_open,
+            context_menu: self.context_menu.as_ref().map(|(it, pos)| (it, *pos)),
+            confirm_remove_local: self
+                .confirm_remove_local
+                .as_ref()
+                .map(|(id, name)| (id.as_str(), name.as_str())),
+            qc_modal_open: self.qc_modal_open,
+            qc_code: self.qc_code.as_deref(),
+            qc_status: &self.qc_status,
+            qc_busy: self.qc_busy,
+            server_url_input: &self.server_url_input,
+            discovered: self.discovered.as_ref(),
+            username_input: &self.username_input,
+            password_input: &self.password_input,
+            auth_error: self.auth_error.as_deref(),
+            auth_busy: self.auth_busy,
+            home_loading: self.home_loading,
+            resume_items: &self.resume_items,
+            home_shelves: &self.home_shelves,
+            library_views: &self.library_views,
+            lib_parent_id: self.lib_parent_id.as_deref(),
+            lib_path: &self.lib_path,
+            lib_sort: self.lib_sort,
+            lib_kind: self.lib_kind,
+            lib_status: self.lib_status,
+            lib_density: self.lib_density,
+            lib_bulk_mode: self.lib_bulk_mode,
+            lib_selected: &self.lib_selected,
+            lib_year: &self.lib_year,
+            lib_search: &self.lib_search,
+            lib_items: &self.lib_items,
+            lib_total: self.lib_total,
+            lib_loading: self.lib_loading,
+            lib_sort_menu_open: self.lib_sort_menu_open,
+            lib_filter_dialog_open: self.lib_filter_dialog_open,
+            lib_filter_draft_kind: self.lib_filter_draft_kind,
+            lib_filter_draft_status: self.lib_filter_draft_status,
+            lib_filter_draft_year: &self.lib_filter_draft_year,
+            lib_filter_draft_search: &self.lib_filter_draft_search,
+            lib_filter_year_error: self.lib_filter_year_error.as_deref(),
+            search_input: &self.search_input,
+            search_history: &self.search_history,
+            search_results: &self.search_results,
+            search_loading: self.search_loading,
+            favorites: &self.favorites,
+            favorites_loading: self.favorites_loading,
+            has_undo_unfav: self.last_unfav_id.is_some(),
+            actors: &self.actors,
+            actors_total: self.actors_total,
+            actors_loading: self.actors_loading,
+            person_works: &self.person_works,
+            detail_item: self.detail_item.as_ref(),
+            detail_seasons: &self.detail_seasons,
+            detail_episodes: &self.detail_episodes,
+            detail_similar: &self.detail_similar,
+            detail_selected_season: self.detail_selected_season.as_deref(),
+            detail_selected_source: self.detail_selected_source.as_deref(),
+            detail_overview_expanded: self.detail_overview_expanded,
+            detail_loading: self.detail_loading,
+            local_libraries: &self.local_libraries,
+            local_draft: &self.local_draft,
+            local_active_root: self.local_active_root.as_ref(),
+            local_current_dir: self.local_current_dir.as_deref(),
+            local_entries: &self.local_entries,
+            local_error: self.local_error.as_deref(),
+            local_strm_preview: self.local_strm_preview.as_deref(),
+            images: &self.image_handles,
+            active_title: self.active_title.as_deref(),
+            active_item_id: self.active_item.as_ref().map(|i| i.id.as_str()),
+            player_paused: self.player_paused,
+            player_pos_ms: self.player_pos_ms,
+            player_dur_ms: self.player_dur_ms,
+            player_seek_preview_ms: self.player_seek_preview_ms,
+            player_volume: self.player_volume,
+            player_muted: self.player_muted,
+            player_speed: self.player_speed,
+            player_show_diag: self.player_show_diag,
+            player_diag_text: &self.player_diag_text,
+            player_tracks: &self.player_tracks,
+            player_popover: self.player_popover,
+            player_fullscreen: self.player_fullscreen,
+            player_hud_opacity: self.player_hud_opacity,
+            player_error: self.player_error.as_deref(),
+            player_episodes: &self.detail_episodes,
+            video_frame: &self.video_frame,
+            theme_preset: self.settings.theme_preset,
+            motion: &self.motion,
+            current_scroll_y: self.current_scroll_y,
+            hero_index: self.hero_index,
+            poster_accent: self.poster_accent,
+            rail_offsets: &self.home_rail_offsets,
+            rail_max_extents: &self.home_rail_max_extents,
+            shift_held: self.shift_held,
+        })
+    }
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+fn sample_memory() -> (f64, f64) {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut pmc = std::mem::zeroed::<PROCESS_MEMORY_COUNTERS_EX>();
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        if GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX) as *mut _,
+            pmc.cb,
+        ) != 0
+        {
+            let mb = 1024.0 * 1024.0;
+            (pmc.WorkingSetSize as f64 / mb, pmc.PrivateUsage as f64 / mb)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+}

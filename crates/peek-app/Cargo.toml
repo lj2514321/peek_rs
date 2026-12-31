@@ -1,0 +1,21 @@
+[package]
+name = "peek-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+peek-domain = { path = "../peek-domain" }
+peek-api = { path = "../peek-api" }
+peek-storage = { path = "../peek-storage" }
+peek-local = { path = "../peek-local" }
+peek-mpv = { path = "../peek-mpv" }
+peek-win32 = { path = "../peek-win32" }
+peek-gpu = { path = "../peek-gpu" }
+iced = { workspace = true }
+wgpu = { workspace = true }
+tokio = { workspace = true }
+image = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+url = { workspace = true }
+windows-sys = { workspace = true }

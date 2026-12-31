@@ -1,0 +1,597 @@
+//! Floating overlays aligned with `f:\embyplayer\DESIGN.md`:
+//! - `search_dropdown`: live `TopSearchBar` popover (`PeekSolidPanel`, `Ctrl+F`)
+//! - `context_menu`: `14px` concentric pour-grow card menu (`6px` pad + `8px` row)
+//! - `confirm_dialog`: `38px` Apple HIG confirm alert (`14px` inset + `24px` pill)
+//! - `quick_connect_dialog`: live Jellyfin Quick Connect code + polling state
+//! - `shortcuts_modal`: keyboard shortcut cheat sheet
+
+use iced::widget::{button, column, container, mouse_area, row, text, text_input, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use peek_domain::{MediaItem, MediaLibraryKindFilter, MediaLibrarySort, MediaLibraryStatusFilter};
+
+use crate::icons::{icon, Icon};
+use crate::messages::Message;
+use crate::theme::{
+    input_style, pill_button_style, primary_cta_style, smoked_panel_style, PeekPalette,
+    FONT_DISPLAY, FONT_MONO, RADIUS_ALERT, RADIUS_BADGE, RADIUS_CAPSULE, RADIUS_CARD, RADIUS_INPUT,
+    RADIUS_MENU,
+};
+use crate::widgets::controls::keycap;
+
+pub fn search_dropdown<'a>(
+    query: &'a str,
+    history: &'a [String],
+    results: &'a [MediaItem],
+    loading: bool,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    let mut body = column![
+        row![
+            icon(Icon::Search, 15.0, p.text_muted),
+            text_input("搜索影片、剧集或演员...", query)
+                .on_input(Message::SearchInputChanged)
+                .on_submit(Message::SearchSubmit)
+                .style(input_style(p))
+                .padding([8, 12])
+                .width(Length::Fill),
+            keycap("Esc", p),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(8);
+
+    if loading {
+        body = body.push(text("正在检索...").size(12).color(p.text_muted));
+    } else if !results.is_empty() && !query.trim().is_empty() {
+        for item in results.iter().take(6) {
+            let ic = if item.kind == peek_domain::MediaItemKind::Person {
+                Icon::People
+            } else {
+                Icon::Play
+            };
+            let msg = if item.kind == peek_domain::MediaItemKind::Person {
+                Message::OpenPersonWorks(item.clone())
+            } else {
+                Message::OpenDetail(item.clone(), None)
+            };
+            body = body.push(
+                button(
+                    row![
+                        icon(ic, 14.0, p.accent),
+                        text(&item.name).size(13).color(p.text_primary),
+                        Space::new().width(Length::Fill),
+                        text(item.kind.label()).size(11).color(p.text_muted),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(msg)
+                .width(Length::Fill)
+                .padding([8, 10])
+                .style(menu_row_style(p, false)),
+            );
+        }
+        body = body.push(
+            button(text("查看全部搜索结果 →").size(12).color(p.accent_light))
+                .on_press(Message::OpenSearch)
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(menu_row_style(p, false)),
+        );
+    } else if !history.is_empty() {
+        body = body.push(text("最近搜索").size(11).font(FONT_MONO).color(p.text_muted));
+        for h in history.iter().take(5) {
+            body = body.push(
+                button(
+                    row![
+                        icon(Icon::History, 13.0, p.text_muted),
+                        text(h).size(13).color(p.text_secondary),
+                        Space::new().width(Length::Fill),
+                        keycap("↵", p),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SearchPickHistory(h.clone()))
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(menu_row_style(p, false)),
+            );
+        }
+    } else {
+        body = body.push(text("输入片名或演员名后按 Enter 搜索。").size(12).color(p.text_muted));
+    }
+
+    let panel = container(body)
+        .width(Length::Fixed(440.0))
+        .padding(12)
+        .style(move |_| smoked_panel_style(p, RADIUS_CARD));
+
+    mouse_area(
+        container(panel)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                top: 56.0,
+                right: 16.0,
+                bottom: 16.0,
+                left: 16.0,
+            }),
+    )
+    .on_press(Message::CloseOverlays)
+    .into()
+}
+
+pub fn context_menu<'a>(
+    item: &'a MediaItem,
+    pos: [f32; 2],
+    win_size: iced::Size,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    let left = pos[0].min((win_size.width - 216.0).max(16.0)).max(16.0);
+    let top = pos[1].min((win_size.height - 196.0).max(60.0)).max(60.0);
+
+    let panel = container(
+        column![
+            ctx_row(Icon::Play, "立即播放", Message::TriggerPlayPlaceholder(item.clone()), p, false),
+            ctx_row(
+                if item.favorite { Icon::HeartFilled } else { Icon::Heart },
+                if item.favorite { "取消收藏" } else { "加入收藏" },
+                Message::ToggleFavorite(item.clone()),
+                p,
+                false,
+            ),
+            ctx_row(
+                Icon::Info,
+                "查看详情",
+                Message::OpenDetail(item.clone(), None),
+                p,
+                false,
+            ),
+            ctx_row(
+                Icon::Close,
+                "关闭菜单",
+                Message::CloseOverlays,
+                p,
+                false,
+            ),
+        ]
+        .spacing(2),
+    )
+    .width(Length::Fixed(196.0))
+    .padding(6) // 6px pad + 8px row radius = 14px concentric menu radius
+    .style(move |_| smoked_panel_style(p, RADIUS_MENU));
+
+    mouse_area(
+        container(panel)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top,
+                right: 0.0,
+                bottom: 0.0,
+                left,
+            }),
+    )
+    .on_press(Message::CloseOverlays)
+    .into()
+}
+
+fn ctx_row<'a>(
+    ic: Icon,
+    label: &'a str,
+    msg: Message,
+    p: PeekPalette,
+    danger: bool,
+) -> Element<'a, Message> {
+    let col = if danger { p.danger } else { p.text_primary };
+    button(
+        row![icon(ic, 14.0, if danger { p.danger } else { p.accent }), text(label).size(13).color(col)]
+            .spacing(10)
+            .align_y(Alignment::Center),
+    )
+    .on_press(msg)
+    .width(Length::Fill)
+    .padding([8, 10])
+    .style(menu_row_style(p, danger))
+    .into()
+}
+
+fn menu_row_style(
+    p: PeekPalette,
+    danger: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                if danger {
+                    Color { a: 0.14, ..p.danger }
+                } else {
+                    p.tonal_surface_elevated
+                }
+            } else {
+                Color::TRANSPARENT
+            })),
+            border: Border {
+                radius: RADIUS_BADGE.into(),
+                ..Default::default()
+            },
+            text_color: if danger { p.danger } else { p.text_primary },
+            ..Default::default()
+        }
+    }
+}
+
+/// Apple HIG `38px` concentric confirmation alert (`14px` inset + `24px` 48px-pill buttons).
+pub fn confirm_dialog<'a>(
+    title: &'a str,
+    body: &'a str,
+    confirm_label: &'a str,
+    on_confirm: Message,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    let card = container(
+        column![
+            container(text(title).size(18).font(FONT_DISPLAY).color(p.text_primary))
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+            container(text(body).size(13).color(p.text_secondary))
+                .width(Length::Fill)
+                .padding([0, 8])
+                .align_x(Alignment::Center),
+            Space::new().height(8),
+            row![
+                button(
+                    container(text("取消").size(14))
+                        .width(Length::Fill)
+                        .height(Length::Fixed(48.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .on_press(Message::CloseOverlays)
+                .width(Length::Fill)
+                .padding(0)
+                .style(pill_button_style(p, false, 24.0)),
+                button(
+                    container(text(confirm_label).size(14))
+                        .width(Length::Fill)
+                        .height(Length::Fixed(48.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .on_press(on_confirm)
+                .width(Length::Fill)
+                .padding(0)
+                .style(primary_cta_style(p, 24.0)),
+            ]
+            .spacing(10),
+        ]
+        .spacing(12)
+        .padding(Padding {
+            top: 22.0,
+            right: 14.0,
+            bottom: 14.0,
+            left: 14.0,
+        }),
+    )
+    .width(Length::Fixed(360.0))
+    .style(move |_| smoked_panel_style(p, RADIUS_ALERT));
+
+    modal_scrim(card.into())
+}
+
+pub fn quick_connect_dialog<'a>(
+    code: Option<&'a str>,
+    status: &'a str,
+    busy: bool,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    let display_code = code.unwrap_or("------");
+    let formatted = if display_code.len() == 6 {
+        format!("{} {}", &display_code[..3], &display_code[3..])
+    } else {
+        display_code.to_string()
+    };
+
+    let card = container(
+        column![
+            row![
+                icon(Icon::QrCode, 20.0, p.accent),
+                text("Quick Connect 登录").size(18).font(FONT_DISPLAY).color(p.text_primary),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text("在已登录的 Jellyfin 手机/网页端「快速连接」中输入以下验证码完成授权：")
+                .size(13)
+                .color(p.text_secondary),
+            container(
+                text(formatted)
+                    .size(30)
+                    .font(FONT_MONO)
+                    .color(p.accent_light),
+            )
+            .width(Length::Fill)
+            .padding([16, 20])
+            .align_x(Alignment::Center)
+            .style(move |_| iced::widget::container::Style {
+                background: Some(Background::Color(p.tonal_surface)),
+                border: Border {
+                    color: p.tonal_border,
+                    width: 1.0,
+                    radius: RADIUS_INPUT.into(),
+                },
+                ..Default::default()
+            }),
+            text(status).size(12).color(p.projector_sky),
+            Space::new().height(4),
+            row![
+                button(
+                    container(text("取消").size(14))
+                        .width(Length::Fill)
+                        .height(Length::Fixed(46.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .on_press(Message::QuickConnectCancel)
+                .width(Length::Fill)
+                .padding(0)
+                .style(pill_button_style(p, false, 23.0)),
+                button(
+                    container(text(if busy { "申请中..." } else { "刷新验证码" }).size(14))
+                        .width(Length::Fill)
+                        .height(Length::Fixed(46.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .on_press(Message::QuickConnectStart)
+                .width(Length::Fill)
+                .padding(0)
+                .style(primary_cta_style(p, 23.0)),
+            ]
+            .spacing(10),
+        ]
+        .spacing(12)
+        .padding(Padding {
+            top: 22.0,
+            right: 16.0,
+            bottom: 16.0,
+            left: 16.0,
+        }),
+    )
+    .width(Length::Fixed(400.0))
+    .style(move |_| smoked_panel_style(p, RADIUS_ALERT));
+
+    modal_scrim(card.into())
+}
+
+pub fn shortcuts_modal<'a>(p: PeekPalette) -> Element<'a, Message> {
+    let entries = [
+        ("Ctrl + F", "打开实时全局搜索"),
+        ("Ctrl + B", "切换悬浮底栏大小"),
+        ("Ctrl + 1..6", "切换 首页 / 媒体库 / 收藏 / 演员 / 本地 / 设置"),
+        ("Esc", "关闭浮层 / 退出全屏 / 停止播放并返回"),
+        ("Space", "播放 / 暂停"),
+        ("← / →", "快退 / 快进 10 秒（Shift + 方向键 30 秒）"),
+        ("↑ / ↓ / 滚轮", "音量 ±5%"),
+        ("M / F / F11", "静音 / 全屏切换"),
+    ];
+    let mut rows = column![
+        row![
+            icon(Icon::Keyboard, 18.0, p.accent),
+            text("快捷键一览").size(18).font(FONT_DISPLAY).color(p.text_primary),
+            Space::new().width(Length::Fill),
+            button(text("关闭").size(12))
+                .on_press(Message::CloseOverlays)
+                .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                .padding([6, 14]),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        Space::new().height(4),
+    ]
+    .spacing(8);
+
+    for (k, desc) in entries {
+        rows = rows.push(
+            row![
+                container(keycap(k, p)).width(Length::Fixed(128.0)),
+                text(desc).size(13).color(p.text_secondary),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    let card = container(rows)
+        .width(Length::Fixed(460.0))
+        .padding(22)
+        .style(move |_| smoked_panel_style(p, RADIUS_CARD + 6.0));
+
+    modal_scrim(card.into())
+}
+
+pub fn library_sort_menu<'a>(
+    current: MediaLibrarySort,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    let options = [
+        (MediaLibrarySort::SortName, "名称"),
+        (MediaLibrarySort::DateCreatedDesc, "最新添加"),
+        (MediaLibrarySort::PremiereDateDesc, "上映日期"),
+        (MediaLibrarySort::CommunityRatingDesc, "评分"),
+        (MediaLibrarySort::Random, "随机"),
+    ];
+    let mut col = column![].spacing(2);
+    for (opt, label) in options {
+        let selected = opt == current;
+        col = col.push(
+            button(
+                row![
+                    icon(
+                        if selected { Icon::Check } else { Icon::Sort },
+                        14.0,
+                        if selected { p.accent_light } else { p.text_muted },
+                    ),
+                    text(label).size(13).color(if selected {
+                        p.accent_light
+                    } else {
+                        p.text_primary
+                    }),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::LibrarySetSort(opt))
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(menu_row_style(p, false)),
+        );
+    }
+    let panel = container(col)
+        .width(Length::Fixed(188.0))
+        .padding(6)
+        .style(move |_| smoked_panel_style(p, RADIUS_MENU));
+
+    mouse_area(
+        container(panel)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: 230.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 32.0,
+            }),
+    )
+    .on_press(Message::CloseOverlays)
+    .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn library_filter_dialog<'a>(
+    kind: MediaLibraryKindFilter,
+    status: MediaLibraryStatusFilter,
+    search: &'a str,
+    year: &'a str,
+    year_error: Option<&'a str>,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    let kind_row = row![
+        chip_btn("全部", kind == MediaLibraryKindFilter::All, Message::LibraryFilterDraftKind(MediaLibraryKindFilter::All), p),
+        chip_btn("电影", kind == MediaLibraryKindFilter::Movie, Message::LibraryFilterDraftKind(MediaLibraryKindFilter::Movie), p),
+        chip_btn("剧集", kind == MediaLibraryKindFilter::Series, Message::LibraryFilterDraftKind(MediaLibraryKindFilter::Series), p),
+    ]
+    .spacing(8);
+
+    let status_row = row![
+        chip_btn("全部", status == MediaLibraryStatusFilter::All, Message::LibraryFilterDraftStatus(MediaLibraryStatusFilter::All), p),
+        chip_btn("未看", status == MediaLibraryStatusFilter::Unplayed, Message::LibraryFilterDraftStatus(MediaLibraryStatusFilter::Unplayed), p),
+        chip_btn("已看", status == MediaLibraryStatusFilter::Played, Message::LibraryFilterDraftStatus(MediaLibraryStatusFilter::Played), p),
+        chip_btn("续播", status == MediaLibraryStatusFilter::Resumable, Message::LibraryFilterDraftStatus(MediaLibraryStatusFilter::Resumable), p),
+        chip_btn("收藏", status == MediaLibraryStatusFilter::Favorite, Message::LibraryFilterDraftStatus(MediaLibraryStatusFilter::Favorite), p),
+    ]
+    .spacing(8);
+
+    let mut year_col = column![
+        text("上映年份").size(13).font(FONT_DISPLAY).color(p.text_primary),
+        text_input("留空表示所有年份", year)
+            .on_input(Message::LibraryFilterDraftYear)
+            .on_submit(Message::LibraryFilterApplyDraft)
+            .style(input_style(p))
+            .padding([10, 12])
+            .width(Length::Fill),
+    ]
+    .spacing(8);
+    if let Some(err) = year_error {
+        year_col = year_col.push(text(err).size(12).color(p.danger));
+    }
+
+    let card = container(
+        column![
+            row![
+                icon(Icon::Filter, 18.0, p.accent),
+                text("筛选媒体库").size(18).font(FONT_DISPLAY).color(p.text_primary),
+                Space::new().width(Length::Fill),
+                button(icon(Icon::Close, 14.0, p.text_secondary))
+                    .on_press(Message::CloseOverlays)
+                    .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                    .padding([6, 8]),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            column![
+                text("关键词").size(13).font(FONT_DISPLAY).color(p.text_primary),
+                text_input("输入片名或关键词...", search)
+                    .on_input(Message::LibraryFilterDraftSearch)
+                    .on_submit(Message::LibraryFilterApplyDraft)
+                    .style(input_style(p))
+                    .padding([10, 12])
+                    .width(Length::Fill),
+            ]
+            .spacing(8),
+            column![
+                text("内容类型").size(13).font(FONT_DISPLAY).color(p.text_primary),
+                kind_row,
+            ]
+            .spacing(8),
+            column![
+                text("观看状态").size(13).font(FONT_DISPLAY).color(p.text_primary),
+                status_row,
+            ]
+            .spacing(8),
+            year_col,
+            Space::new().height(4),
+            row![
+                button(text("重置").size(13))
+                    .on_press(Message::LibraryFilterResetDraft)
+                    .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                    .padding([9, 18]),
+                Space::new().width(Length::Fill),
+                button(text("取消").size(13))
+                    .on_press(Message::CloseOverlays)
+                    .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                    .padding([9, 18]),
+                button(text("应用筛选").size(13))
+                    .on_press(Message::LibraryFilterApplyDraft)
+                    .style(primary_cta_style(p, RADIUS_CAPSULE))
+                    .padding([9, 22]),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(16)
+        .padding(24),
+    )
+    .width(Length::Fixed(520.0))
+    .style(move |_| smoked_panel_style(p, RADIUS_CARD + 8.0));
+
+    modal_scrim(card.into())
+}
+
+fn chip_btn<'a>(label: &'a str, selected: bool, msg: Message, p: PeekPalette) -> Element<'a, Message> {
+    button(text(label).size(12))
+        .on_press(msg)
+        .style(pill_button_style(p, selected, RADIUS_CAPSULE))
+        .padding([7, 14])
+        .into()
+}
+
+fn modal_scrim<'a>(card: Element<'a, Message>) -> Element<'a, Message> {
+    mouse_area(
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(|_| iced::widget::container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.08, 0.09, 0.11, 0.42))),
+                ..Default::default()
+            }),
+    )
+    .on_press(Message::CloseOverlays)
+    .into()
+}

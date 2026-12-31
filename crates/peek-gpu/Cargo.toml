@@ -1,0 +1,15 @@
+[package]
+name = "peek-gpu"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+iced = { workspace = true }
+iced_wgpu = "0.14.0"
+wgpu = { workspace = true }
+wgpu-hal = "27.0.4"
+bytemuck = { workspace = true }
+windows = { workspace = true }
+
+[dev-dependencies]
+naga = { workspace = true }

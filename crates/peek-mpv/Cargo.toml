@@ -1,0 +1,11 @@
+[package]
+name = "peek-mpv"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+peek-domain = { path = "../peek-domain" }
+libloading = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+windows = { workspace = true }

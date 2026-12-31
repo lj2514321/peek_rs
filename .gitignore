@@ -1,0 +1,9 @@
+target/
+dist/
+*.log
+*.pdb
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+Thumbs.db

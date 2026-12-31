@@ -1,0 +1,9 @@
+[package]
+name = "peek-local"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+peek-domain = { path = "../peek-domain" }
+thiserror = { workspace = true }
+url = { workspace = true }

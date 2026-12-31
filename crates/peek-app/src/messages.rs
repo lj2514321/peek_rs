@@ -1,0 +1,245 @@
+use iced::widget::image::Handle;
+use peek_domain::{
+    AppThemePreset, AuthenticatedServer, DiscoveredServer, HardwareDecodingMode,
+    LocalMediaLibrary, MediaItem, MediaLibraryKindFilter, MediaLibrarySort,
+    MediaLibraryStatusFilter, PlaybackBitrate, ServerProfile,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Home,
+    Library,
+    Favorites,
+    Actors,
+    Local,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerPopover {
+    None,
+    Audio,
+    Subtitles,
+    Speed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LibraryDensity {
+    Loose,
+    #[default]
+    Standard,
+    Compact,
+}
+
+impl LibraryDensity {
+    pub fn card_width(self) -> f32 {
+        match self {
+            Self::Loose => 186.0,
+            Self::Standard => 158.0,
+            Self::Compact => 136.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Loose => "宽松",
+            Self::Standard => "标准",
+            Self::Compact => "紧凑",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Page {
+    Tab(Tab),
+    Search,
+    Detail,
+    PersonWorks(MediaItem),
+    Player,
+}
+
+#[derive(Debug, Clone)]
+pub struct LibraryShelf {
+    pub title: String,
+    pub items: Vec<MediaItem>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Window chrome
+    WindowDrag,
+    WindowMinimize,
+    WindowToggleMaximize,
+    WindowClose,
+    WindowRawId(u64),
+    WindowMoved,
+    WindowResized(iced::Size),
+    WindowScaleFactor(f32),
+
+    // Navigation & Shell Overlays
+    SwitchTab(Tab),
+    ToggleCompactDock,
+    OpenSearch,
+    ToggleSearchDropdown,
+    OpenShortcutsModal,
+    OpenContextMenu(MediaItem),
+    OpenConfirmRemoveLocal { id: String, name: String },
+    ConfirmRemoveLocal,
+    CloseOverlays,
+    OpenDetail(MediaItem, Option<crate::motion::PosterAnchor>),
+    OpenPersonWorks(MediaItem),
+    GoBack,
+
+    // Auth / Servers / Quick Connect
+    ServerUrlChanged(String),
+    UsernameChanged(String),
+    PasswordChanged(String),
+    DiscoverServer,
+    ServerDiscovered(Result<DiscoveredServer, String>),
+    SignIn,
+    SignedIn(Result<AuthenticatedServer, String>),
+    QuickConnectStart,
+    QuickConnectStarted(Result<(String, String), String>),
+    QuickConnectTick,
+    QuickConnectPolled(Result<bool, String>),
+    QuickConnectAuthDone(Result<AuthenticatedServer, String>),
+    QuickConnectCancel,
+    SwitchSavedAccount(ServerProfile),
+    SignOut,
+    SessionExpired,
+
+    // Home
+    HomeLoaded(Result<(Vec<MediaItem>, Vec<LibraryShelf>, Vec<MediaItem>), String>),
+    RefreshHome,
+    HeroSelect(usize),
+    HeroAutoTick,
+    HeroHover(bool),
+
+    // Library (with density & bulk multi-select)
+    LibrarySelectView(Option<String>),
+    LibraryToggleSortMenu,
+    LibraryOpenFilterDialog,
+    LibraryFilterDraftKind(MediaLibraryKindFilter),
+    LibraryFilterDraftStatus(MediaLibraryStatusFilter),
+    LibraryFilterDraftYear(String),
+    LibraryFilterDraftSearch(String),
+    LibraryFilterResetDraft,
+    LibraryFilterApplyDraft,
+    LibraryBreadcrumbSelect(usize),
+    LibrarySetSort(MediaLibrarySort),
+    LibrarySetKind(MediaLibraryKindFilter),
+    LibrarySetStatus(MediaLibraryStatusFilter),
+    LibrarySetDensity(LibraryDensity),
+    LibraryToggleBulkMode,
+    LibraryToggleSelect(String),
+    LibrarySelectAll,
+    LibraryBulkFavorite(bool),
+    LibraryBulkPlayed(bool),
+    LibraryBulkDone(Result<String, String>),
+    LibraryYearChanged(String),
+    LibrarySearchChanged(String),
+    LibraryApplyFilters,
+    LibraryClearFilters,
+    LibraryLoadMore,
+    LibraryLoaded(Result<(Vec<MediaItem>, usize, bool), String>),
+
+    // Search
+    SearchInputChanged(String),
+    SearchSubmit,
+    SearchPickHistory(String),
+    SearchLoaded(Result<Vec<MediaItem>, String>),
+
+    // Favorites
+    FavoritesLoaded(Result<Vec<MediaItem>, String>),
+    ToggleFavorite(MediaItem),
+    FavoriteToggled(Result<(String, bool), String>),
+    UndoUnfavorite,
+
+    // Actors / Person works
+    ActorsLoaded(Result<(Vec<MediaItem>, usize, bool), String>),
+    ActorsLoadMore,
+    PersonWorksLoaded(Result<Vec<MediaItem>, String>),
+
+    // Detail + Similar
+    DetailLoaded(Result<(MediaItem, Vec<MediaItem>, Vec<MediaItem>), String>),
+    SimilarLoaded(Result<Vec<MediaItem>, String>),
+    DetailTogglePlayed,
+    PlayedToggled(Result<(String, bool), String>),
+    DetailSelectSeason(String),
+    DetailSelectMediaSource(String),
+    DetailToggleOverviewExpanded,
+    DetailPlayFromStart(MediaItem),
+    DetailPlayAt { item: MediaItem, start_ms: u64 },
+    DetailSearchTag(String),
+    EpisodesLoaded(Result<Vec<MediaItem>, String>),
+    TriggerPlayPlaceholder(MediaItem),
+    PlaybackPlanReady(Result<(MediaItem, peek_domain::PlaybackPlan), String>),
+    PlayerRetry,
+    PlayerTogglePause,
+    PlayerSeekDelta(f64),
+    PlayerSeekPreview(u64),
+    PlayerSeekCommit,
+    PlayerSeekAbsMs(u64),
+    PlayerSetVolume(f64),
+    PlayerAdjustVolume(f64),
+    PlayerToggleMute,
+    PlayerSetSpeed(f64),
+    PlayerTogglePopover(PlayerPopover),
+    PlayerSelectAudio(i64),
+    PlayerSelectSub(Option<i64>),
+    PlayerPlayEpisode(MediaItem),
+    PlayerToggleDiagnostics,
+    PlayerToggleFullscreen,
+    PlayerVideoClicked,
+    PlayerEscape,
+    PlayerWakeHud,
+    PlayerTick,
+    PlayerFrameTick,
+    PlayerStop,
+
+    // Local library & STRM
+    LocalNewNameChanged(String),
+    LocalNewPathChanged(String),
+    LocalPickFolder,
+    LocalFolderPicked(Result<Option<String>, String>),
+    LocalAddLibrary,
+    LocalRemoveLibrary(String),
+    LocalOpenRoot(LocalMediaLibrary),
+    LocalOpenFolder(String),
+    LocalNavigateUp,
+    LocalResolveStrm(String),
+
+    // Settings
+    SetThemePreset(AppThemePreset),
+    SetBitrate(PlaybackBitrate),
+    SetHwdec(HardwareDecodingMode),
+    ClearCache,
+
+    // Images
+    ImageLoaded(String, Option<(Handle, [f32; 3])>),
+
+    // Phase 6 UI/UX & Motion
+    MotionTick,
+    CursorMoved([f32; 2]),
+    DockPointerLost,
+    PointerPressed,
+    PointerReleased,
+    PageScrolled { y: f32, max_y: f32 },
+    SmoothScrollWheel {
+        id: &'static str,
+        axis: crate::motion::ScrollAxis,
+        delta_px: f32,
+        max_extent: f32,
+        is_wheel: bool,
+    },
+    ShiftModifierChanged(bool),
+    CardHovered(Option<String>),
+    CardPressed(Option<String>),
+    RailHovered(Option<&'static str>),
+    RailScroll { rail_id: &'static str, delta_x: f32 },
+    RailScrolled { rail_id: &'static str, x: f32, max_x: f32 },
+
+    // Dismiss snack / status
+    ClearToast,
+    ToastExpired(std::time::Instant),
+}

@@ -1,0 +1,7 @@
+[package]
+name = "peek-win32"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+windows = { workspace = true, features = ["Win32_UI_Shell"] }
