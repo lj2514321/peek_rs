@@ -20,7 +20,7 @@ use peek_domain::{
 use peek_mpv::{FrameSnapshot, TrackInfo};
 
 use crate::gpu_backend::BackendChoice;
-use crate::messages::{LibraryDensity, LibraryShelf, Message, Page, PlayerPopover};
+use crate::messages::{LibraryShelf, Message, Page, PlayerPopover};
 use crate::motion::MotionState;
 use crate::theme::PeekPalette;
 
@@ -68,7 +68,6 @@ pub struct ViewState<'a> {
     pub lib_sort: MediaLibrarySort,
     pub lib_kind: MediaLibraryKindFilter,
     pub lib_status: MediaLibraryStatusFilter,
-    pub lib_density: LibraryDensity,
     pub lib_bulk_mode: bool,
     pub lib_selected: &'a HashSet<String>,
     pub lib_year: &'a str,
@@ -317,19 +316,31 @@ mod tests {
         let selected = HashSet::new();
         let motion = MotionState::new([0.0; 3], [0.0; 3]);
 
-        // Available content width, artwork width, item count and expected first-row count.
-        for (width, card_w, count, cols) in [
-            (656.0, LibraryDensity::Loose.card_width(), 11, 3),
-            (719.5, LibraryDensity::Standard.card_width(), 11, 3),
-            (720.0, LibraryDensity::Standard.card_width(), 11, 4),
-            (1216.0, LibraryDensity::Standard.card_width(), 11, 6),
-            (1216.0, LibraryDensity::Compact.card_width(), 11, 7),
-            (1440.0, 152.0, 11, 8),
-            (1216.0, 158.0, 2, 2),
-            (1216.0, 158.0, 1, 1),
+        // Available content width, target card width, and item count.
+        for (width, target_w, count) in [
+            (656.0, 168.0, 11),
+            (720.0, 168.0, 11),
+            (1216.0, 168.0, 11),
+            (1440.0, 132.0, 11),
+            (1856.0, 168.0, 11),
+            (1856.0, 216.0, 11),
+            (2200.0, 260.0, 11),
+            (1216.0, 116.0, 5),
+            (1216.0, 168.0, 2),
+            (1216.0, 168.0, 1),
         ] {
+            let layout = cards::GridLayout::compute(width, target_w);
+            let cols = layout.cols;
             let mut grid = cards::poster_grid(
-                &items[..count], &images, &motion, None, palette, card_w, false, &selected,
+                &items[..count],
+                &images,
+                &motion,
+                None,
+                palette,
+                width,
+                target_w,
+                false,
+                &selected,
             );
             let mut tree = Tree::new(grid.as_widget());
             let node = grid.as_widget_mut().layout(
@@ -338,20 +349,60 @@ mod tests {
                 &Limits::new(Size::ZERO, Size::new(width, f32::INFINITY)),
             );
             let block = iced::advanced::Layout::new(&node).children().next().unwrap();
-            let cards: Vec<_> = block.children().map(|card| card.bounds()).collect();
-            let first = cards[0];
-            let last = cards[cols - 1];
-            assert_eq!(cards.len(), count);
-            assert_eq!(last.y, first.y);
-            let right = width - last.x - last.width;
-            assert!((first.x - right).abs() < 0.01, "width {width}, card {card_w}");
-            for (i, card) in cards.iter().enumerate() {
-                assert_eq!(card.x, cards[i % cols].x);
+            let row_left = block.bounds().x;
+            let cards_bounds: Vec<_> = block
+                .children()
+                .flat_map(|r| r.children().map(|card| card.bounds()))
+                .collect();
+            assert_eq!(cards_bounds.len(), count);
+            let first = cards_bounds[0];
+            assert!((first.x - row_left).abs() < 0.01, "width {width}, target {target_w}");
+            if count >= cols {
+                let last = cards_bounds[cols - 1];
+                assert_eq!(last.y, first.y);
+                let span = (last.x + last.width) - first.x;
+                assert!(
+                    width - span < cols as f32 + 0.5,
+                    "expected edge-to-edge fill: width={width}, span={span}, cols={cols}"
+                );
+                let right = width - (last.x + last.width);
+                assert!(
+                    (first.x - right).abs() < cols as f32 * 0.6 + 0.5,
+                    "expected symmetric remainder: left={}, right={right}, width={width}",
+                    first.x
+                );
+            }
+            for (i, card) in cards_bounds.iter().enumerate() {
+                let col_idx = i % cols;
+                assert!(
+                    (card.x - cards_bounds[col_idx].x).abs() < 0.01,
+                    "row alignment drift at item {i}, col {col_idx}"
+                );
                 if i >= cols {
-                    assert!(card.y > cards[i - cols].y);
+                    assert!(card.y > cards_bounds[i - cols].y);
                 }
             }
         }
+    }
+
+    #[test]
+    fn step_card_width_changes_column_count_monotonically() {
+        use peek_domain::{CARD_WIDTH_DEFAULT, CARD_WIDTH_MAX, CARD_WIDTH_MIN};
+        let avail_w = 1856.0;
+        let cur = cards::GridLayout::compute(avail_w, CARD_WIDTH_DEFAULT);
+        let bigger_w = cards::step_card_width(avail_w, CARD_WIDTH_DEFAULT, 1);
+        let bigger = cards::GridLayout::compute(avail_w, bigger_w);
+        assert!(bigger_w > CARD_WIDTH_DEFAULT);
+        assert!(bigger.cols < cur.cols);
+
+        let smaller_w = cards::step_card_width(avail_w, CARD_WIDTH_DEFAULT, -1);
+        let smaller = cards::GridLayout::compute(avail_w, smaller_w);
+        assert!(smaller_w < CARD_WIDTH_DEFAULT);
+        assert!(smaller.cols > cur.cols);
+
+        // Bounds stay clamped at extremes.
+        assert_eq!(cards::step_card_width(avail_w, CARD_WIDTH_MAX, 1), CARD_WIDTH_MAX);
+        assert_eq!(cards::step_card_width(avail_w, CARD_WIDTH_MIN, -1), CARD_WIDTH_MIN);
     }
 
     #[test]
@@ -624,6 +675,7 @@ mod tests {
             None,
             palette,
             960.0,
+            158.0,
             0.0,
             Some(900.0),
             false,
@@ -676,6 +728,7 @@ mod tests {
             None,
             palette,
             960.0,
+            158.0,
             0.0,
             Some(900.0),
             false,

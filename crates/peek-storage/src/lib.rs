@@ -314,3 +314,16 @@ impl PeekStorage {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_playback_settings_without_card_width_defaults_cleanly() {
+        let json = r#"{"maxStreamingBitrate":"original","hardwareDecodingMode":"automatic","longPressSpeed":2.0,"themePreset":"morandiLightSage"}"#;
+        let parsed: PlaybackSettings =
+            serde_json::from_str(json).expect("deserialize legacy settings");
+        assert_eq!(parsed.card_width_px, peek_domain::CARD_WIDTH_DEFAULT);
+    }
+}

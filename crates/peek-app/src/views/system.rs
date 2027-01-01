@@ -1,17 +1,19 @@
 //! System / Operate views: Login (with real Quick Connect), Local Library (with native picker
 //! & 38px confirm delete dialog), and Settings (M3 Light Sage / M1 Mist / M2 Oatmeal presets).
 
-use iced::widget::{button, column, container, row, text, text_input, Space};
+use iced::widget::{button, column, container, row, slider, text, text_input, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use peek_domain::{
-    AppThemePreset, HardwareDecodingMode, PlaybackBitrate, ServerKind,
+    AppThemePreset, HardwareDecodingMode, PlaybackBitrate, ServerKind, CARD_WIDTH_MAX,
+    CARD_WIDTH_MIN,
 };
 
 use crate::icons::{icon, Icon};
 use crate::messages::Message;
 use crate::theme::{
-    input_style, panel_style, pill_button_style, primary_cta_style, stage_panel_style, PeekPalette,
-    FONT_DISPLAY, FONT_MONO, RADIUS_CAPSULE, RADIUS_CARD, RADIUS_INPUT,
+    input_style, panel_style, pill_button_style, primary_cta_style, slider_style,
+    stage_panel_style, PeekPalette, FONT_DISPLAY, FONT_MONO, RADIUS_CAPSULE, RADIUS_CARD,
+    RADIUS_INPUT,
 };
 use crate::views::ViewState;
 use crate::widgets::controls::{liquid_switch, meta_pill, page_header};
@@ -400,6 +402,35 @@ pub fn build_settings_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                     Message::ToggleCompactDock,
                     p,
                 ),
+                row![
+                    text("媒体卡片尺寸").size(13).color(p.text_secondary),
+                    card_preset_btn("紧凑 132px", 132.0, s.settings.card_width_px, p),
+                    card_preset_btn("标准 168px", 168.0, s.settings.card_width_px, p),
+                    card_preset_btn("宽松 216px", 216.0, s.settings.card_width_px, p),
+                    card_preset_btn("大图 252px", 252.0, s.settings.card_width_px, p),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![
+                    slider(
+                        CARD_WIDTH_MIN..=CARD_WIDTH_MAX,
+                        s.settings
+                            .card_width_px
+                            .clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX),
+                        Message::SetCardWidth,
+                    )
+                    .step(2.0_f32)
+                    .on_release(Message::CommitCardWidth)
+                    .width(Length::Fixed(240.0))
+                    .style(slider_style(p)),
+                    meta_pill(
+                        format!("{} px", s.settings.card_width_px.round() as u32),
+                        p,
+                        Some(p.accent_light),
+                    ),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
             ]
             .spacing(12),
         )
@@ -480,6 +511,19 @@ pub fn build_settings_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     ]
     .spacing(16)
     .into()
+}
+
+fn card_preset_btn<'a>(
+    label: &'a str,
+    width: f32,
+    cur: f32,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    button(text(label).size(12))
+        .on_press(Message::SetCardWidthPreset(width))
+        .style(pill_button_style(p, (cur - width).abs() < 1.5, RADIUS_CAPSULE))
+        .padding([6, 13])
+        .into()
 }
 
 fn bitrate_btn<'a>(

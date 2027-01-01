@@ -25,6 +25,7 @@ use peek_domain::{
     AuthenticatedServer, DiscoveredServer, LocalMediaLibrary, MediaChapter, MediaItem,
     MediaItemKind, MediaLibraryKindFilter, MediaLibraryQuery, MediaLibrarySort,
     MediaLibraryStatusFilter, PlaybackMethod, PlaybackPlan, PlaybackSettings, ServerProfile,
+    CARD_WIDTH_DEFAULT, CARD_WIDTH_MAX, CARD_WIDTH_MIN,
 };
 use peek_mpv::{locate_libmpv, FrameSnapshot, MpvRenderSession, TrackInfo};
 use peek_storage::credentials::{delete_secret, read_secret, token_target_name, write_secret};
@@ -36,13 +37,21 @@ use dock::tab_index;
 use gpu_backend::{select_gpu_backend, BackendChoice};
 use image_cache::{cache_key_for_url, load_image_rgba, prune_default_disk_cache, ImageCache};
 use local_library::LibraryDraft;
-use messages::{HomeFeed, LibraryDensity, LibraryShelf, Message, Page, PlayerPopover, Tab};
+use messages::{HomeFeed, LibraryShelf, Message, Page, PlayerPopover, Tab};
 use motion::MotionState;
 use recommendations::{DailyPicks, PicksRequest, PicksResult};
 use theme::PeekPalette;
 use toast::Toast;
 use views::player::HudAnim;
 use views::ViewState;
+
+fn load_window_icon() -> Option<window::Icon> {
+    const ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/peek-64.png");
+    let img = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    window::icon::from_rgba(rgba.into_raw(), w, h).ok()
+}
 
 fn main() -> iced::Result {
     let start = Instant::now();
@@ -72,6 +81,7 @@ fn main() -> iced::Result {
         size: Size::new(1280.0, 800.0),
         min_size: Some(Size::new(720.0, 520.0)),
         decorations: false,
+        icon: load_window_icon(),
         // WindowFrame applies the design radius to the whole native window.
         platform_specific: window::settings::PlatformSpecific {
             corner_preference: window::settings::platform::CornerPreference::DoNotRound,
@@ -120,7 +130,6 @@ struct PeekApp {
     lib_sort: MediaLibrarySort,
     lib_kind: MediaLibraryKindFilter,
     lib_status: MediaLibraryStatusFilter,
-    lib_density: LibraryDensity,
     lib_bulk_mode: bool,
     lib_selected: HashSet<String>,
     lib_year: String,
@@ -247,7 +256,14 @@ impl PeekApp {
 
         // One-time read-only import of legacy Flutter PEeK JSON files.
         let import_report = import_legacy_dir(&mut storage, &data_dir).unwrap_or_default();
-        let settings = storage.load_playback_settings().unwrap_or_default();
+        let mut settings = storage.load_playback_settings().unwrap_or_default();
+        if !settings.card_width_px.is_finite() {
+            settings.card_width_px = CARD_WIDTH_DEFAULT;
+        } else {
+            settings.card_width_px = settings
+                .card_width_px
+                .clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX);
+        }
         let saved_servers = storage.list_servers().unwrap_or_default();
         let search_history = storage.list_search_history().unwrap_or_default();
         let local_libraries = storage.list_local_libraries().unwrap_or_default();
@@ -331,7 +347,6 @@ impl PeekApp {
             lib_sort: MediaLibrarySort::SortName,
             lib_kind: MediaLibraryKindFilter::All,
             lib_status: MediaLibraryStatusFilter::All,
-            lib_density: LibraryDensity::Standard,
             lib_bulk_mode: false,
             lib_selected: HashSet::new(),
             lib_year: String::new(),
@@ -1198,7 +1213,7 @@ impl PeekApp {
                 self.actors_loading = false;
                 match res {
                     Ok((items, total, append)) => {
-                        let tasks = self.queue_images_for(&items, 280);
+                        let tasks = self.queue_images_for(&items, 400);
                         if append {
                             self.actors.extend(items);
                         } else {
@@ -1885,8 +1900,29 @@ impl PeekApp {
                 self.qc_code = None;
                 self.qc_busy = false;
             }
-            Message::LibrarySetDensity(d) => {
-                self.lib_density = d;
+            Message::SetCardWidth(w) => {
+                self.settings.card_width_px = if w.is_finite() {
+                    w.clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX)
+                } else {
+                    CARD_WIDTH_DEFAULT
+                };
+            }
+            Message::SetCardWidthPreset(w) => {
+                self.settings.card_width_px = w.clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX);
+                let _ = self.storage.save_playback_settings(&self.settings);
+            }
+            Message::StepCardWidth(dir) => {
+                let avail_w = views::shell::browse_avail_width(self.window_size.width);
+                self.settings.card_width_px =
+                    views::cards::step_card_width(avail_w, self.settings.card_width_px, dir);
+                let _ = self.storage.save_playback_settings(&self.settings);
+            }
+            Message::CommitCardWidth => {
+                let _ = self.storage.save_playback_settings(&self.settings);
+            }
+            Message::ResetCardWidth => {
+                self.settings.card_width_px = CARD_WIDTH_DEFAULT;
+                let _ = self.storage.save_playback_settings(&self.settings);
             }
             Message::LibraryToggleBulkMode => {
                 self.lib_bulk_mode = !self.lib_bulk_mode;
@@ -2725,6 +2761,9 @@ impl PeekApp {
                 match key {
                     Key::Character(ref c) if c.eq_ignore_ascii_case("f") => Some(Message::ToggleSearchDropdown),
                     Key::Character(ref c) if c.eq_ignore_ascii_case("b") => Some(Message::ToggleCompactDock),
+                    Key::Character(ref c) if c == "=" || c == "+" => Some(Message::StepCardWidth(1)),
+                    Key::Character(ref c) if c == "-" => Some(Message::StepCardWidth(-1)),
+                    Key::Character(ref c) if c == "0" => Some(Message::ResetCardWidth),
                     Key::Character(ref c) if c == "1" => Some(Message::SwitchTab(Tab::Home)),
                     Key::Character(ref c) if c == "2" => Some(Message::SwitchTab(Tab::Library)),
                     Key::Character(ref c) if c == "3" => Some(Message::SwitchTab(Tab::Favorites)),
@@ -2933,7 +2972,6 @@ impl PeekApp {
             lib_sort: self.lib_sort,
             lib_kind: self.lib_kind,
             lib_status: self.lib_status,
-            lib_density: self.lib_density,
             lib_bulk_mode: self.lib_bulk_mode,
             lib_selected: &self.lib_selected,
             lib_year: &self.lib_year,
@@ -3113,5 +3151,15 @@ fn sample_memory() -> (f64, f64) {
         } else {
             (0.0, 0.0)
         }
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::load_window_icon;
+
+    #[test]
+    fn window_icon_decodes_from_embedded_png() {
+        assert!(load_window_icon().is_some());
     }
 }

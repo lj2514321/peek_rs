@@ -9,13 +9,16 @@ use iced::advanced::layout::Layout;
 use iced::gradient::Linear;
 use iced::widget::image::Handle;
 use iced::widget::{
-    button, column, container, image, mouse_area, row, scrollable, stack, text, tooltip, Id, Space,
+    button, column, container, image, mouse_area, row, scrollable, slider, stack, text, tooltip,
+    Id, Space,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Radians, Rectangle,
     Shadow, Vector,
 };
-use peek_domain::{MediaItem, MediaItemKind};
+use peek_domain::{
+    MediaItem, MediaItemKind, CARD_WIDTH_MAX, CARD_WIDTH_MIN,
+};
 
 use crate::anchor_card::AnchorCard;
 use crate::icons::{icon, Icon};
@@ -23,8 +26,9 @@ use crate::image_cache::cache_key_for_url;
 use crate::messages::Message;
 use crate::motion::{MotionState, PosterSource};
 use crate::theme::{
-    badge_style, poster_button_style, smoked_panel_style, stage_panel_style, PeekPalette,
-    BROWSE_MAX_WIDTH, FONT_DISPLAY, FONT_MONO, RADIUS_CARD,
+    badge_style, pill_button_style, poster_button_style, slider_style, smoked_panel_style,
+    stage_panel_style, PeekPalette, FONT_DISPLAY, FONT_MONO, RADIUS_BADGE, RADIUS_CARD,
+    RADIUS_INPUT,
 };
 use crate::views::truncate_for_width;
 use crate::widgets::controls::RealGlassPillProgram;
@@ -286,15 +290,15 @@ pub fn section_rail<'a>(
     hidden_card_id: Option<&'a str>,
     p: PeekPalette,
     viewport_w: f32,
+    card_w: f32,
     scroll_x: f32,
     reported_max_scroll: Option<f32>,
     shift_held: bool,
 ) -> Element<'a, Message> {
-    let card_w = 158.0_f32;
     let poster_h = (card_w / 0.62).round();
     let rail_h = poster_h + 74.0;
     let strip_w = items.len() as f32 * (card_w + 10.0 + 14.0);
-    let vis_w = (viewport_w - 64.0).min(BROWSE_MAX_WIDTH).max(320.0);
+    let vis_w = crate::views::shell::browse_avail_width(viewport_w);
     let max_scroll = reported_max_scroll.unwrap_or((strip_w - vis_w).max(0.0));
     let step_dx = (vis_w * 0.78).clamp(360.0, 960.0);
 
@@ -364,6 +368,139 @@ pub fn section_rail<'a>(
     column![header, rail].spacing(10).into()
 }
 
+pub const CARD_BUTTON_PAD: f32 = 5.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridLayout {
+    pub cols: usize,
+    pub card_w: f32,
+    pub gap_x: f32,
+    pub gap_y: f32,
+}
+
+impl GridLayout {
+    pub fn compute(avail_w: f32, target_card_w: f32) -> Self {
+        let avail = avail_w.max(240.0);
+        let target = target_card_w.clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX);
+        let gap_x = (target * 0.095).round().clamp(12.0, 22.0);
+        let gap_y = (gap_x + 4.0).clamp(14.0, 26.0);
+        let target_outer = target + CARD_BUTTON_PAD * 2.0;
+        let min_cols = if avail < 360.0 { 1.0 } else { 2.0 };
+        let max_cols = ((avail + gap_x)
+            / (CARD_WIDTH_MIN * 0.85 + CARD_BUTTON_PAD * 2.0 + gap_x))
+            .floor()
+            .max(min_cols);
+        let cols = ((avail + gap_x) / (target_outer + gap_x))
+            .round()
+            .clamp(min_cols, max_cols) as usize;
+        let outer_w = ((avail - gap_x * cols.saturating_sub(1) as f32) / cols as f32)
+            .floor()
+            .max(90.0);
+        let card_w = (outer_w - CARD_BUTTON_PAD * 2.0).max(80.0);
+        Self {
+            cols,
+            card_w,
+            gap_x,
+            gap_y,
+        }
+    }
+
+    pub fn outer_card_w(&self) -> f32 {
+        self.card_w + CARD_BUTTON_PAD * 2.0
+    }
+
+    pub fn row_width(&self) -> f32 {
+        self.cols as f32 * self.outer_card_w()
+            + self.cols.saturating_sub(1) as f32 * self.gap_x
+    }
+}
+
+pub fn step_card_width(avail_w: f32, current_target: f32, dir: i8) -> f32 {
+    let cur = GridLayout::compute(avail_w, current_target);
+    let desired_cols = if dir > 0 {
+        cur.cols.saturating_sub(1).max(2)
+    } else if dir < 0 {
+        cur.cols + 1
+    } else {
+        return current_target.clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX);
+    };
+    let avail = avail_w.max(240.0);
+    let next_outer =
+        (avail - cur.gap_x * desired_cols.saturating_sub(1) as f32) / desired_cols as f32;
+    (next_outer - CARD_BUTTON_PAD * 2.0)
+        .round()
+        .clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX)
+}
+
+pub fn card_size_control<'a>(
+    avail_w: f32,
+    target_card_w: f32,
+    compact: bool,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    let clamped = target_card_w.clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX);
+    let layout = GridLayout::compute(avail_w, clamped);
+    let can_shrink = clamped > CARD_WIDTH_MIN + 0.5;
+    let can_grow = clamped < CARD_WIDTH_MAX - 0.5;
+
+    let minus_btn = button(text("−").size(13).font(FONT_MONO))
+        .on_press_maybe(can_shrink.then_some(Message::StepCardWidth(-1)))
+        .style(pill_button_style(p, false, RADIUS_BADGE))
+        .padding([3, 7]);
+    let plus_btn = button(text("+").size(13).font(FONT_MONO))
+        .on_press_maybe(can_grow.then_some(Message::StepCardWidth(1)))
+        .style(pill_button_style(p, false, RADIUS_BADGE))
+        .padding([3, 7]);
+
+    let size_slider = slider(CARD_WIDTH_MIN..=CARD_WIDTH_MAX, clamped, Message::SetCardWidth)
+        .step(2.0_f32)
+        .on_release(Message::CommitCardWidth)
+        .width(Length::Fixed(if compact { 84.0 } else { 108.0 }))
+        .style(slider_style(p));
+
+    let label = if compact {
+        format!("{}列", layout.cols)
+    } else {
+        format!("{}列 · {}px", layout.cols, layout.card_w.round() as u32)
+    };
+    let readout_btn = button(text(label).size(11).font(FONT_MONO))
+        .on_press(Message::ResetCardWidth)
+        .style(pill_button_style(p, false, RADIUS_BADGE))
+        .padding([4, 8]);
+    let readout_tip = tooltip(
+        readout_btn,
+        container(
+            text("点击重置为默认卡片尺寸 (Ctrl+0)")
+                .size(12)
+                .font(FONT_DISPLAY)
+                .color(p.text_primary),
+        )
+        .padding([5, 10]),
+        tooltip::Position::Bottom,
+    )
+    .gap(8)
+    .padding(0)
+    .delay(Duration::from_millis(120))
+    .style(move |_| smoked_panel_style(p, 10.0));
+
+    container(
+        row![minus_btn, size_slider, plus_btn, readout_tip]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    )
+    .padding(4)
+    .style(move |_| iced::widget::container::Style {
+        background: Some(Background::Color(p.tonal_surface)),
+        border: Border {
+            color: p.tonal_border,
+            width: 1.0,
+            radius: RADIUS_INPUT.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn poster_grid<'a>(
     items: &'a [MediaItem],
@@ -371,33 +508,36 @@ pub fn poster_grid<'a>(
     motion: &'a MotionState,
     hidden_card_id: Option<&'a str>,
     p: PeekPalette,
-    card_w: f32,
+    avail_w: f32,
+    target_card_w: f32,
     bulk_mode: bool,
     selected: &'a HashSet<String>,
 ) -> Element<'a, Message> {
-    let cards = items.iter().map(|item| {
-        poster_card_with_motion(
-            item,
-            images,
-            motion.hovered_card.as_deref(),
-            motion.card_hover_t(&item.id),
-            motion.card_follow_t(&item.id),
-            motion.card_press_t(&item.id),
-            hidden_card_id,
-            PosterSource::Grid,
-            p,
-            card_w,
-            bulk_mode,
-            selected.contains(&item.id),
-        )
-    });
-    // Center the widest row as a unit so a partial last row keeps its column positions.
-    let grid = row(cards)
-        .width(Length::Shrink)
-        .spacing(16)
-        .wrap()
-        .vertical_spacing(18);
-    container(grid).center_x(Length::Fill).into()
+    let layout = GridLayout::compute(avail_w, target_card_w);
+    let mut rows = column![]
+        .spacing(layout.gap_y)
+        .width(Length::Fixed(layout.row_width()));
+    for chunk in items.chunks(layout.cols) {
+        let mut r = row![].spacing(layout.gap_x);
+        for item in chunk {
+            r = r.push(poster_card_with_motion(
+                item,
+                images,
+                motion.hovered_card.as_deref(),
+                motion.card_hover_t(&item.id),
+                motion.card_follow_t(&item.id),
+                motion.card_press_t(&item.id),
+                hidden_card_id,
+                PosterSource::Grid,
+                p,
+                layout.card_w,
+                bulk_mode,
+                selected.contains(&item.id),
+            ));
+        }
+        rows = rows.push(r);
+    }
+    container(rows).center_x(Length::Fill).into()
 }
 
 #[cfg(test)]
@@ -646,9 +786,17 @@ pub fn poster_card_with_motion<'a>(
         Message::OpenDetail(item.clone(), None)
     };
 
+    let title_size = if card_w < 142.0 {
+        12.5
+    } else if card_w > 210.0 {
+        14.0
+    } else {
+        13.0
+    };
+    let title_h = if card_w > 210.0 { 21.0 } else { 19.0 };
     let title_box = container(
-        text(truncate_for_width(&item.name, card_w - 2.0, 13.0))
-            .size(13)
+        text(truncate_for_width(&item.name, card_w - 2.0, title_size))
+            .size(title_size)
             .wrapping(iced::widget::text::Wrapping::None)
             .color(if is_selected {
                 p.accent_light
@@ -657,7 +805,7 @@ pub fn poster_card_with_motion<'a>(
             }),
     )
     .width(Length::Fixed(card_w))
-    .height(Length::Fixed(19.0))
+    .height(Length::Fixed(title_h))
     .align_y(Alignment::Center)
     .clip(true);
 
@@ -943,23 +1091,30 @@ fn skeleton_card<'a>(
 
 pub fn skeleton_poster_grid<'a>(
     count: usize,
-    card_w: f32,
+    avail_w: f32,
+    target_card_w: f32,
     is_square: bool,
     phase: f32,
     p: PeekPalette,
 ) -> Element<'a, Message> {
+    let layout = GridLayout::compute(avail_w, target_card_w);
     let poster_h = if is_square {
-        card_w
+        layout.card_w
     } else {
-        (card_w / 0.62).round()
+        (layout.card_w / 0.62).round()
     };
-    let cards = (0..count).map(|i| skeleton_card(card_w, poster_h, i, phase, p));
-    let grid = row(cards)
-        .width(Length::Shrink)
-        .spacing(16)
-        .wrap()
-        .vertical_spacing(18);
-    container(grid).center_x(Length::Fill).into()
+    let indices: Vec<usize> = (0..count).collect();
+    let mut rows = column![]
+        .spacing(layout.gap_y)
+        .width(Length::Fixed(layout.row_width()));
+    for chunk in indices.chunks(layout.cols) {
+        let mut r = row![].spacing(layout.gap_x);
+        for &i in chunk {
+            r = r.push(skeleton_card(layout.card_w, poster_h, i, phase, p));
+        }
+        rows = rows.push(r);
+    }
+    container(rows).center_x(Length::Fill).into()
 }
 
 pub fn skeleton_home_view<'a>(phase: f32, p: PeekPalette) -> Element<'a, Message> {

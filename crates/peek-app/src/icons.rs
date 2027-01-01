@@ -135,6 +135,16 @@ impl Icon {
     }
 }
 
+pub const BRAND_LOGO_SVG: &[u8] = include_bytes!("../../../assets/icons/peek-logo.svg");
+
+/// Renders the multi-stop PEeK brand logo without single-color tinting.
+pub fn brand_logo<'a>(size: f32) -> iced::widget::Svg<'a> {
+    let handle = Handle::from_memory(BRAND_LOGO_SVG);
+    iced::widget::svg(handle)
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+}
+
 /// Renders a crisp tinted SVG icon inside `size × size` logical pixels.
 pub fn icon<'a>(kind: Icon, size: f32, color: Color) -> iced::widget::Svg<'a> {
     let handle = Handle::from_memory(kind.svg_bytes());
@@ -170,5 +180,13 @@ mod tests {
             assert!(s.starts_with("<svg ") && s.ends_with("</svg>"));
             assert!(!s.contains("currentColor"), "svg must be white-baked for color tinting");
         }
+    }
+
+    #[test]
+    fn brand_logo_svg_is_valid_markup() {
+        let s = std::str::from_utf8(BRAND_LOGO_SVG).expect("utf-8 brand logo svg");
+        let trimmed = s.trim();
+        assert!(trimmed.starts_with("<svg ") && trimmed.ends_with("</svg>"));
+        assert!(trimmed.contains("viewBox=\"0 0 512 512\""));
     }
 }

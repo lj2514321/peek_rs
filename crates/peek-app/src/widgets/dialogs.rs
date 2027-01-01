@@ -373,6 +373,7 @@ pub fn shortcuts_modal<'a>(p: PeekPalette) -> Element<'a, Message> {
     let entries = [
         ("Ctrl + F", "打开实时全局搜索"),
         ("Ctrl + B", "切换悬浮底栏大小"),
+        ("Ctrl + +/-/0", "放大 / 缩小 / 重置媒体卡片尺寸"),
         ("Ctrl + 1..6", "切换 首页 / 媒体库 / 收藏 / 演员 / 本地 / 设置"),
         ("Esc", "关闭浮层 / 退出全屏 / 停止播放并返回"),
         ("Space", "播放 / 暂停"),

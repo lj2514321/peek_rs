@@ -130,6 +130,7 @@ pub fn import_legacy_dir(
                 hardware_decoding_mode,
                 long_press_speed,
                 theme_preset,
+                ..Default::default()
             })?;
             report.imported_playback_settings = true;
         }

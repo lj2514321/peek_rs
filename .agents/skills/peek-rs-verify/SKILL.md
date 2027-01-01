@@ -21,12 +21,12 @@ $env:NO_PROXY = '*'
 
 ## 2. Test & Package Chain
 
-1. Full workspace tests (**78/78**, 0 warnings; covers all 7 WGSL shaders via `naga`, 12-slot refract config, `MpvRenderSession` GPU interop test pattern, dock scrub, `ScrollSpring` / overscroll / hover deferral, floating rail arrows, cache, API, storage, Win32, player HUD curves / breakpoints / liquid slider events):
+1. Full workspace tests (**78/78**, 0 warnings; covers all 9 WGSL shaders via `naga` incl. `loading_spinner.wgsl` & `poster.wgsl`, 12-slot refract config, `MpvRenderSession` GPU interop test pattern, dock scrub, `ScrollSpring` / overscroll / hover deferral, floating rail arrows, cache pinning, API, storage, Win32, player HUD curves / breakpoints / liquid slider events):
    `cargo test --workspace --no-fail-fast -- --nocapture`
    *(Note: `[peek-mpv] optional option osc=no ignored: mpv command error (-5)` is expected on bundled `libmpv-2.dll`.)*
 2. Release bundle (`f:\peek-rs\dist\PEeK-rs-x64\`):
    `pwsh -File f:\peek-rs\scripts\package_windows.ps1`
-   Verify output lists `PEeK.exe`, `libmpv-2.dll`, `THIRD_PARTY_NOTICES.txt`, and `README.txt`.
+   Verify output lists `PEeK.exe`, `libmpv-2.dll`, `THIRD_PARTY_NOTICES.txt`, and `README.txt`. *(Note: default parameters point to local `f:\peek-rs` / `f:\embyplayer`; CI must pass explicit `-OutDir`, `-LibMpvPath`, and `-ThirdPartyPath`, or derive the repo root from `$PSScriptRoot`.)*
 
 ## 3. Smoke, Render API & Zero-Copy Interop Verification
 
@@ -50,7 +50,8 @@ $env:NO_PROXY = '*'
 - **Quantitative Diff & RGB Proof**: Record multi-frame pixel-diff percentages (`f0→top`, `top→settled`, `f0→settled`, `f1→f2→f3`, `rest→hover`) and `GetPixel` samples alongside text-only visual QA to catch zero-motion captures and contrast regressions immediately.
 - Note on synthetic input: Win32 `PostMessage` does not establish real mouse capture, so dock drag-to-scrub feel must be verified with unit tests plus a real mouse check by the user.
 
-## 5. Pre-Commit Hygiene & Proxy-Safe Git Sync
+## 5. Pre-Commit Hygiene, Proxy-Safe Git Sync & Windows Release CI
 
 - Before committing, verify `git diff --cached --name-only` contains zero `dist/`, `target/`, `*.sqlite*`, `*.dll`, `*.exe`, `*.log`, or `*.pdb` files, and run a regex scan for accidental LAN IPs or tokens (`api_key=`, `X-Emby-Token=`).
 - Never edit global `~/.gitconfig` to work around a stale proxy. Inspect active Windows proxy (`HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings` / `Env:HTTPS_PROXY`) and pass `-c http.proxy=<active> -c https.proxy=<active>` per `git ls-remote` / `git push` invocation.
+- **GitHub Actions `windows-latest` Release CI**: Headless GitHub runners lack a GPU adapter and local `libmpv-2.dll`; run unit tests with `--skip render_session_inits_gpu_interop_and_draws_test_pattern --skip headless_libmpv_lifecycle_and_properties`, fetch a pinned `libmpv-2.dll` release for packaging, and emit both Portable `.zip` and Inno Setup installer `.exe` release assets.

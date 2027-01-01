@@ -26,32 +26,6 @@ pub enum PlayerPopover {
     Quality,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LibraryDensity {
-    Loose,
-    #[default]
-    Standard,
-    Compact,
-}
-
-impl LibraryDensity {
-    pub fn card_width(self) -> f32 {
-        match self {
-            Self::Loose => 186.0,
-            Self::Standard => 158.0,
-            Self::Compact => 136.0,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Loose => "宽松",
-            Self::Standard => "标准",
-            Self::Compact => "紧凑",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Page {
     Tab(Tab),
@@ -129,7 +103,7 @@ pub enum Message {
     HeroAutoTick,
     HeroHover(bool),
 
-    // Library (with density & bulk multi-select)
+    // Library (with card sizing & bulk multi-select)
     LibrarySelectView(Option<String>),
     LibraryToggleSortMenu,
     LibraryOpenFilterDialog,
@@ -143,7 +117,11 @@ pub enum Message {
     LibrarySetSort(MediaLibrarySort),
     LibrarySetKind(MediaLibraryKindFilter),
     LibrarySetStatus(MediaLibraryStatusFilter),
-    LibrarySetDensity(LibraryDensity),
+    SetCardWidth(f32),
+    SetCardWidthPreset(f32),
+    StepCardWidth(i8),
+    CommitCardWidth,
+    ResetCardWidth,
     LibraryToggleBulkMode,
     LibraryToggleSelect(String),
     LibrarySelectAll,

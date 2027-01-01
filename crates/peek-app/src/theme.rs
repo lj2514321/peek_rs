@@ -23,7 +23,7 @@ pub const RADIUS_WINDOW: f32 = RADIUS_CAPSULE;
 pub const RADIUS_DOCK_INNER: f32 = 22.0; // 28px outer - 6px padding
 
 // Page width guides
-pub const BROWSE_MAX_WIDTH: f32 = 1440.0;
+pub const BROWSE_MAX_WIDTH: f32 = 2200.0;
 pub const DETAIL_MAX_WIDTH: f32 = 1240.0;
 pub const OPERATE_MAX_WIDTH: f32 = 960.0;
 
@@ -394,6 +394,37 @@ pub fn primary_cta_style(
                 blur_radius: if hovered { 18.0 } else { 12.0 },
             },
             ..Default::default()
+        }
+    }
+}
+
+/// Morandi-toned slider for card sizing controls.
+pub fn slider_style(
+    p: PeekPalette,
+) -> impl Fn(&iced::Theme, iced::widget::slider::Status) -> iced::widget::slider::Style {
+    move |_, status| {
+        let active = matches!(
+            status,
+            iced::widget::slider::Status::Hovered | iced::widget::slider::Status::Dragged
+        );
+        iced::widget::slider::Style {
+            rail: iced::widget::slider::Rail {
+                backgrounds: (
+                    Background::Color(if active { p.accent_light } else { p.accent }),
+                    Background::Color(p.track_bg),
+                ),
+                width: 4.0,
+                border: Border {
+                    radius: 2.0.into(),
+                    ..Default::default()
+                },
+            },
+            handle: iced::widget::slider::Handle {
+                shape: iced::widget::slider::HandleShape::Circle { radius: 6.5 },
+                background: Background::Color(Color::WHITE),
+                border_width: if active { 2.0 } else { 1.0 },
+                border_color: if active { p.accent } else { p.outline },
+            },
         }
     }
 }

@@ -3,22 +3,22 @@
 
 use iced::widget::image::Handle;
 use iced::widget::{button, column, container, mouse_area, row, text, text_input, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Color, Element, Length, Padding};
 use peek_domain::{
     MediaLibraryKindFilter, MediaLibrarySort, MediaLibraryStatusFilter,
 };
 
 use crate::anchor_card::AnchorCard;
 use crate::icons::{icon, Icon};
-use crate::messages::{LibraryDensity, Message, Tab};
+use crate::messages::{Message, Tab};
 use crate::motion::PosterSource;
 use crate::theme::{
     badge_style, input_style, panel_style, pill_button_style, primary_cta_style, smoked_panel_style,
     stage_panel_style, PeekPalette, FONT_DISPLAY, FONT_MONO, RADIUS_BADGE, RADIUS_CAPSULE,
-    RADIUS_CARD, RADIUS_INPUT,
+    RADIUS_CARD,
 };
 use crate::views::cards::{
-    empty_state_medallion, poster_grid, section_rail, skeleton_home_view,
+    card_size_control, empty_state_medallion, poster_grid, section_rail, skeleton_home_view,
     skeleton_poster_grid,
 };
 use crate::views::{truncate_for_width, ViewState};
@@ -72,6 +72,7 @@ pub fn build_home_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             s.motion.hidden_card(PosterSource::Rail("rail_resume")),
             p,
             s.window_size.width,
+            s.settings.card_width_px.clamp(128.0, 220.0),
             s.rail_offsets.get("rail_resume").copied().unwrap_or(0.0),
             s.rail_max_extents.get("rail_resume").copied(),
             s.shift_held,
@@ -100,6 +101,7 @@ pub fn build_home_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                 s.motion.hidden_card(PosterSource::Rail(rid)),
                 p,
                 s.window_size.width,
+                s.settings.card_width_px.clamp(128.0, 220.0),
                 s.rail_offsets.get(rid).copied().unwrap_or(0.0),
                 s.rail_max_extents.get(rid).copied(),
                 s.shift_held,
@@ -387,26 +389,15 @@ pub fn build_library_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         format!("筛选 · {filter_count}")
     };
 
-    let density_track = container(
-        row![
-            density_btn(LibraryDensity::Loose, s.lib_density, p),
-            density_btn(LibraryDensity::Standard, s.lib_density, p),
-            density_btn(LibraryDensity::Compact, s.lib_density, p),
-        ]
-        .spacing(2),
-    )
-    .padding(4) // concentric: 4px + 8px = 12px input radius
-    .style(move |_| iced::widget::container::Style {
-        background: Some(Background::Color(p.tonal_surface)),
-        border: Border {
-            color: p.tonal_border,
-            width: 1.0,
-            radius: RADIUS_INPUT.into(),
-        },
-        ..Default::default()
-    });
+    let avail_w = super::shell::browse_avail_width(s.window_size.width);
+    let size_ctl = card_size_control(
+        avail_w,
+        s.settings.card_width_px,
+        s.window_size.width < 960.0,
+        p,
+    );
 
-    // Original compact 4-segment toolbar: 排序 → 筛选(弹窗) → 密度 → 选择
+    // Original compact 4-segment toolbar: 排序 → 筛选(弹窗) → 卡片尺寸 → 选择
     let filters = container(
         row![
             button(
@@ -440,7 +431,7 @@ pub fn build_library_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             .style(pill_button_style(p, filter_count > 0 || s.lib_filter_dialog_open, RADIUS_CAPSULE))
             .padding([8, 14]),
             Space::new().width(Length::Fill),
-            density_track,
+            size_ctl,
             button(
                 row![
                     icon(
@@ -498,7 +489,8 @@ pub fn build_library_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     if s.lib_loading && s.lib_items.is_empty() {
         col = col.push(skeleton_poster_grid(
             12,
-            s.lib_density.card_width(),
+            avail_w,
+            s.settings.card_width_px,
             false,
             s.motion.skeleton_phase,
             p,
@@ -529,7 +521,8 @@ pub fn build_library_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             s.motion,
             s.motion.hidden_card(PosterSource::Grid),
             p,
-            s.lib_density.card_width(),
+            avail_w,
+            s.settings.card_width_px,
             s.lib_bulk_mode,
             s.lib_selected,
         ));
@@ -550,15 +543,6 @@ pub fn build_library_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     }
 
     col.into()
-}
-
-fn density_btn<'a>(d: LibraryDensity, cur: LibraryDensity, p: PeekPalette) -> Element<'a, Message> {
-    let active = d == cur;
-    button(text(d.label()).size(11))
-        .on_press(Message::LibrarySetDensity(d))
-        .style(pill_button_style(p, active, RADIUS_BADGE))
-        .padding([4, 9])
-        .into()
 }
 
 pub fn build_bulk_action_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
@@ -605,8 +589,15 @@ pub fn build_bulk_action_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
 
 pub fn build_search_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let p = s.palette;
+    let avail_w = super::shell::browse_avail_width(s.window_size.width);
+    let size_ctl = card_size_control(
+        avail_w,
+        s.settings.card_width_px,
+        s.window_size.width < 960.0,
+        p,
+    );
     let mut col = column![
-        page_header("GLOBAL SEARCH", "全局搜索", None, None, p),
+        page_header("GLOBAL SEARCH", "全局搜索", None, Some(size_ctl), p),
         row![
             text_input("输入电影、剧集或演员名...", s.search_input)
                 .on_input(Message::SearchInputChanged)
@@ -644,7 +635,8 @@ pub fn build_search_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     if s.search_loading && s.search_results.is_empty() {
         col = col.push(skeleton_poster_grid(
             6,
-            158.0,
+            avail_w,
+            s.settings.card_width_px,
             false,
             s.motion.skeleton_phase,
             p,
@@ -656,7 +648,8 @@ pub fn build_search_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             s.motion,
             s.motion.hidden_card(PosterSource::Grid),
             p,
-            158.0,
+            avail_w,
+            s.settings.card_width_px,
             false,
             s.lib_selected,
         ));
@@ -667,16 +660,26 @@ pub fn build_search_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
 
 pub fn build_favorites_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let p = s.palette;
-    let undo_btn: Option<Element<'a, Message>> = if s.has_undo_unfav {
-        Some(
+    let avail_w = super::shell::browse_avail_width(s.window_size.width);
+    let size_ctl = card_size_control(
+        avail_w,
+        s.settings.card_width_px,
+        s.window_size.width < 960.0,
+        p,
+    );
+    let trailing: Element<'a, Message> = if s.has_undo_unfav {
+        row![
             button(text("撤销上次取消").size(12))
                 .on_press(Message::UndoUnfavorite)
                 .style(primary_cta_style(p, RADIUS_CAPSULE))
-                .padding([8, 16])
-                .into(),
-        )
+                .padding([8, 16]),
+            size_ctl,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
     } else {
-        None
+        size_ctl
     };
 
     let mut col = column![
@@ -684,7 +687,7 @@ pub fn build_favorites_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             "YOUR COLLECTION",
             "收藏",
             Some(format!("共 {} 项", s.favorites.len())),
-            undo_btn,
+            Some(trailing),
             p,
         ),
     ]
@@ -693,7 +696,8 @@ pub fn build_favorites_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     if s.favorites_loading && s.favorites.is_empty() {
         col = col.push(skeleton_poster_grid(
             12,
-            158.0,
+            avail_w,
+            s.settings.card_width_px,
             false,
             s.motion.skeleton_phase,
             p,
@@ -727,7 +731,8 @@ pub fn build_favorites_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             s.motion,
             s.motion.hidden_card(PosterSource::Grid),
             p,
-            158.0,
+            avail_w,
+            s.settings.card_width_px,
             false,
             s.lib_selected,
         ));
@@ -738,16 +743,30 @@ pub fn build_favorites_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
 
 pub fn build_actors_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let p = s.palette;
+    let avail_w = super::shell::browse_avail_width(s.window_size.width);
+    let size_ctl = card_size_control(
+        avail_w,
+        s.settings.card_width_px,
+        s.window_size.width < 960.0,
+        p,
+    );
     let mut col = column![
         page_header(
             "CAST & CREW",
             "演员",
             Some(format!("共 {} 位", s.actors_total)),
-            None,
+            Some(size_ctl),
             p,
         ),
         if s.actors_loading && s.actors.is_empty() {
-            skeleton_poster_grid(12, 152.0, true, s.motion.skeleton_phase, p)
+            skeleton_poster_grid(
+                12,
+                avail_w,
+                s.settings.card_width_px,
+                true,
+                s.motion.skeleton_phase,
+                p,
+            )
         } else {
             poster_grid(
                 s.actors,
@@ -755,7 +774,8 @@ pub fn build_actors_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                 s.motion,
                 s.motion.hidden_card(PosterSource::Grid),
                 p,
-                152.0,
+                avail_w,
+                s.settings.card_width_px,
                 false,
                 s.lib_selected,
             )

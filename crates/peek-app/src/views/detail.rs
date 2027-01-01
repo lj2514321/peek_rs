@@ -31,7 +31,9 @@ use crate::theme::{
     PeekPalette, DETAIL_MAX_WIDTH, FONT_DISPLAY, FONT_MONO, RADIUS_BADGE, RADIUS_CAPSULE,
     RADIUS_CARD, RADIUS_STAGE,
 };
-use crate::views::cards::{floating_rail_chrome, placeholder_box, poster_grid, section_rail};
+use crate::views::cards::{
+    card_size_control, floating_rail_chrome, placeholder_box, poster_grid, section_rail,
+};
 use crate::views::{format_ms, truncate_for_width, ViewState};
 use crate::widgets::controls::{meta_pill, page_header};
 use crate::widgets::hover_card::PeekHoverCard;
@@ -202,12 +204,19 @@ fn poster_image<'a>(handle: Handle, size: Size, radius: f32) -> Element<'a, Mess
 
 pub fn build_person_works_page<'a>(s: &ViewState<'a>, person: &'a MediaItem) -> Element<'a, Message> {
     let p = s.palette;
+    let avail_w = super::shell::browse_avail_width(s.window_size.width);
+    let size_ctl = card_size_control(
+        avail_w,
+        s.settings.card_width_px,
+        s.window_size.width < 960.0,
+        p,
+    );
     column![
         page_header(
             "FILMOGRAPHY",
             &person.name,
             Some(format!("共 {} 部作品", s.person_works.len())),
-            None,
+            Some(size_ctl),
             p,
         ),
         poster_grid(
@@ -216,7 +225,8 @@ pub fn build_person_works_page<'a>(s: &ViewState<'a>, person: &'a MediaItem) -> 
             s.motion,
             s.motion.hidden_card(PosterSource::Grid),
             p,
-            158.0,
+            avail_w,
+            s.settings.card_width_px,
             false,
             s.lib_selected,
         ),
@@ -267,6 +277,7 @@ pub fn build_detail_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             s.motion.hidden_card(PosterSource::Rail("rail_similar")),
             p,
             s.window_size.width,
+            s.settings.card_width_px.clamp(128.0, 200.0),
             s.rail_offsets.get("rail_similar").copied().unwrap_or(0.0),
             s.rail_max_extents.get("rail_similar").copied(),
             s.shift_held,
@@ -1640,7 +1651,6 @@ mod tests {
                 lib_sort: peek_domain::MediaLibrarySort::SortName,
                 lib_kind: peek_domain::MediaLibraryKindFilter::All,
                 lib_status: peek_domain::MediaLibraryStatusFilter::All,
-                lib_density: crate::messages::LibraryDensity::Standard,
                 lib_bulk_mode: false,
                 lib_selected: &empty_set,
                 lib_year: "",

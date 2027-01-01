@@ -50,6 +50,13 @@ pub(super) fn content_padding(window_width: f32, bottom: f32) -> Padding {
     }
 }
 
+pub(crate) fn browse_avail_width(window_width: f32) -> f32 {
+    let pad = content_padding(window_width, 0.0);
+    (window_width - pad.left - pad.right)
+        .min(BROWSE_MAX_WIDTH)
+        .max(240.0)
+}
+
 pub(super) fn content_frame<'a>(
     body: Element<'a, Message>,
     max_width: f32,
@@ -371,49 +378,146 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
         .into()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TopBarLayout {
+    compact_brand: bool,
+    back_w: f32,
+    util_w: f32,
+    center_w: f32,
+    show_keycap: bool,
+    true_center: bool,
+}
+
+impl TopBarLayout {
+    fn compute(
+        window_width: f32,
+        can_go_back: bool,
+        account_label_w: f32,
+        desired_center_w: f32,
+    ) -> Self {
+        let inner_w = (window_width - 32.0).max(320.0);
+        let compact_brand = can_go_back && window_width < 800.0;
+        let back_w = if compact_brand { 68.0 } else { 80.0 };
+        let brand_w = if compact_brand { 44.0 } else { 98.0 };
+        let left_w: f32 = if can_go_back {
+            back_w + 10.0 + brand_w
+        } else {
+            brand_w
+        };
+        let util_w = if window_width >= 920.0 {
+            (account_label_w + 80.0).clamp(124.0, 216.0)
+        } else if window_width >= 760.0 {
+            (account_label_w + 80.0).clamp(112.0, 152.0)
+        } else {
+            (account_label_w + 80.0).clamp(96.0, 126.0)
+        };
+        let right_w = util_w + 8.0 + 108.0;
+        let gap = 10.0;
+        let max_centered_w = 2.0 * (inner_w * 0.5 - left_w.max(right_w) - gap);
+        let free_slot_w = (inner_w - left_w - right_w - 2.0 * gap).max(110.0);
+        let (true_center, center_w) = if max_centered_w >= 156.0 {
+            (true, desired_center_w.min(max_centered_w).max(156.0))
+        } else {
+            (false, desired_center_w.min(free_slot_w).max(110.0))
+        };
+        let show_keycap = center_w >= 210.0;
+        Self {
+            compact_brand,
+            back_w,
+            util_w,
+            center_w,
+            show_keycap,
+            true_center,
+        }
+    }
+}
+
 fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let p = s.palette;
     let top_opacity = (1.0 - s.motion.top_bar_retract.value).clamp(0.0, 1.0);
     let can_go_back = !matches!(s.page, Page::Tab(_));
     let signed_in = s.session.is_some();
 
-    let brand = container(
-        button(
-            row![
-                container(icon(Icon::Play, 13.0, p.on_accent))
-                    .width(Length::Fixed(28.0))
-                    .height(Length::Fixed(28.0))
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(move |_| iced::widget::container::Style {
-                        background: Some(Background::Color(p.accent)),
-                        border: Border {
-                            radius: 9.0.into(),
-                            ..Default::default()
-                        },
-                        shadow: iced::Shadow {
-                            color: Color { a: 0.24, ..p.accent },
-                            offset: iced::Vector::new(0.0, 3.0),
-                            blur_radius: 10.0,
-                        },
-                        ..Default::default()
-                    }),
-                text("PEeK").size(16).font(FONT_DISPLAY).color(p.text_primary),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::SwitchTab(Tab::Home))
-        .padding(Padding {
-            top: 4.0,
-            right: 15.0,
-            bottom: 4.0,
-            left: 8.0,
+    let account_label = s
+        .session
+        .map(|sess| format!("{} · {}", sess.user_name, sess.server.name))
+        .unwrap_or_else(|| "未登录".into());
+    let label_w: f32 = account_label
+        .chars()
+        .map(|c| {
+            if c == '·' || c == ' ' {
+                4.2
+            } else if c.is_ascii() {
+                6.2
+            } else {
+                12.0
+            }
         })
-        .style(|_, _| button::Style {
-            background: None,
-            ..Default::default()
-        }),
+        .sum();
+
+    let is_scrolled_subpage = can_go_back && s.current_scroll_y > 110.0;
+    let sub_title = if is_scrolled_subpage {
+        match s.page {
+            Page::Detail => s
+                .detail_item
+                .map(|i| truncate_title(&i.name, 26))
+                .unwrap_or_else(|| "影片详情".into()),
+            Page::PersonWorks(person) => truncate_title(&person.name, 24),
+            Page::Search => "全局搜索".into(),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let desired_center_w = if is_scrolled_subpage {
+        (sub_title.chars().count() as f32 * 11.5 + 48.0).clamp(140.0, 420.0)
+    } else if s.window_size.width < 920.0 {
+        220.0
+    } else {
+        318.0
+    };
+    let layout = TopBarLayout::compute(
+        s.window_size.width,
+        can_go_back,
+        label_w,
+        desired_center_w,
+    );
+
+    let brand_badge = crate::icons::brand_logo(30.0);
+    let brand_content: Element<'a, Message> = if layout.compact_brand {
+        brand_badge.into()
+    } else {
+        row![
+            brand_badge,
+            text("PEeK").size(16).font(FONT_DISPLAY).color(p.text_primary),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .into()
+    };
+    let brand_pad = if layout.compact_brand {
+        Padding {
+            top: 4.0,
+            right: 7.0,
+            bottom: 4.0,
+            left: 7.0,
+        }
+    } else {
+        Padding {
+            top: 4.0,
+            right: 14.0,
+            bottom: 4.0,
+            left: 6.0,
+        }
+    };
+    let brand = container(
+        button(brand_content)
+            .on_press(Message::SwitchTab(Tab::Home))
+            .padding(brand_pad)
+            .style(|_, _| button::Style {
+                background: None,
+                ..Default::default()
+            }),
     )
     .style(move |_| iced::widget::container::Style {
         background: Some(Background::Color(if p.is_light {
@@ -439,10 +543,10 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                     .align_y(Alignment::Center),
             )
             .on_press(Message::GoBack)
-            .padding([8, 12])
+            .padding([8, if layout.compact_brand { 8 } else { 12 }])
             .style(dock_item_style(p, false))
             .into(),
-            Length::Fixed(80.0),
+            Length::Fixed(layout.back_w),
             40.0,
             p,
             0.30,
@@ -452,36 +556,31 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     left = left.push(brand);
 
     // Subpage scrolled title pill (`PeekSubpageTopBar` parity!)
-    let center_el: Element<'a, Message> = if can_go_back && s.current_scroll_y > 110.0 {
-        let sub_title = match s.page {
-            Page::Detail => s
-                .detail_item
-                .map(|i| truncate_title(&i.name, 26))
-                .unwrap_or_else(|| "影片详情".into()),
-            Page::PersonWorks(person) => truncate_title(&person.name, 24),
-            Page::Search => "全局搜索".into(),
-            _ => String::new(),
-        };
-        let w = (sub_title.chars().count() as f32 * 11.5 + 48.0).clamp(140.0, 420.0);
+    let center_el: Element<'a, Message> = if is_scrolled_subpage {
         glass_capsule_alpha(
             1,
-            text(sub_title).size(13).font(FONT_DISPLAY).color(p.text_primary).into(),
-            Length::Fixed(w),
+            text(sub_title)
+                .size(13)
+                .font(FONT_DISPLAY)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(p.text_primary)
+                .into(),
+            Length::Fixed(layout.center_w),
             40.0,
             p,
             0.30,
             top_opacity,
         )
     } else {
-        let (search_w, search_hint) = if s.window_size.width < 920.0 {
-            (220.0, "搜索媒体或演员…")
+        let search_hint = if s.window_size.width < 920.0 {
+            "搜索媒体或演员…"
         } else {
-            (318.0, "搜索影片、剧集或演员...")
+            "搜索影片、剧集或演员..."
         };
         // Single search box: the top-bar capsule itself becomes the live input while the
         // dropdown is open (the dropdown only lists results / recent searches).
         let search_content: Element<'a, Message> = if s.search_dropdown_open {
-            row![
+            let mut r = row![
                 icon(Icon::Search, 14.0, p.text_muted),
                 text_input(search_hint, s.search_input)
                     .id(SEARCH_INPUT_ID)
@@ -491,35 +590,43 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                     .padding([8, 0])
                     .width(Length::Fill)
                     .style(move |_, _| bare_input_style(p)),
-                keycap("Esc", p),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .width(Length::Fill)
-            .padding([0, 12])
-            .into()
+            .padding([0, 12]);
+            if layout.center_w >= 180.0 {
+                r = r.push(keycap("Esc", p));
+            }
+            r.into()
         } else {
             // Closed: show the current query (if any) in place of the hint.
-            let label = if s.search_input.trim().is_empty() {
+            let raw_label = if s.search_input.trim().is_empty() {
                 search_hint
             } else {
                 s.search_input
             };
+            let label_budget = (layout.center_w - if layout.show_keycap { 92.0 } else { 44.0 }).max(60.0);
+            let label = super::truncate_for_width(raw_label, label_budget, 12.0);
+            let mut inner_row = row![
+                icon(Icon::Search, 14.0, p.text_muted),
+                text(label)
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .color(p.text_secondary),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if layout.show_keycap {
+                inner_row = inner_row.push(Space::new().width(Length::Fill));
+                inner_row = inner_row.push(keycap("Ctrl+F", p));
+            }
             button(
-                container(
-                    row![
-                        icon(Icon::Search, 14.0, p.text_muted),
-                        text(label).size(12).color(p.text_secondary),
-                        Space::new().width(Length::Fill),
-                        keycap("Ctrl+F", p),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(Alignment::Center)
-                .padding([0, 12]),
+                container(inner_row)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_y(Alignment::Center)
+                    .padding([0, 12]),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -542,7 +649,7 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         glass_capsule_alpha(
             1,
             search_content,
-            Length::Fixed(search_w),
+            Length::Fixed(layout.center_w),
             40.0,
             p,
             0.30,
@@ -553,25 +660,8 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let drag_bg = mouse_area(Space::new().width(Length::Fill).height(Length::Fixed(40.0)))
         .on_press(Message::WindowDrag);
 
-    let account_label = s
-        .session
-        .map(|sess| format!("{} · {}", sess.user_name, sess.server.name))
-        .unwrap_or_else(|| "未登录".into());
-    let label_w: f32 = account_label
-        .chars()
-        .map(|c| {
-            if c == '·' || c == ' ' {
-                4.2
-            } else if c.is_ascii() {
-                6.2
-            } else {
-                12.0
-            }
-        })
-        .sum();
-    let max_util_w = if s.window_size.width < 920.0 { 172.0 } else { 216.0 };
-    let util_w = (label_w + 80.0).clamp(124.0, max_util_w);
-    let account_display = super::truncate_for_width(&account_label, util_w - 78.0, 12.0);
+    let util_w = layout.util_w;
+    let account_display = super::truncate_for_width(&account_label, (util_w - 82.0).max(28.0), 12.0);
 
     // Unified utility capsule: [Shortcuts medallion | Account status pill]
     let account_btn = button(
@@ -696,11 +786,10 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         .spacing(8)
         .align_y(Alignment::Center);
 
-    let sides = row![left, Space::new().width(Length::Fill), right]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-    container(
+    let body_layer: Element<'a, Message> = if layout.true_center {
+        let sides = row![left, Space::new().width(Length::Fill), right]
+            .spacing(10)
+            .align_y(Alignment::Center);
         stack![
             drag_bg,
             sides,
@@ -708,11 +797,29 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                 .width(Length::Fill)
                 .align_x(Alignment::Center),
         ]
-        .width(Length::Fill),
-    )
-    .padding([7, 16])
-    .width(Length::Fill)
-    .into()
+        .width(Length::Fill)
+        .into()
+    } else {
+        stack![
+            drag_bg,
+            row![
+                left,
+                Space::new().width(Length::Fill),
+                center_el,
+                Space::new().width(Length::Fill),
+                right,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .width(Length::Fill)
+        .into()
+    };
+
+    container(body_layer)
+        .padding([7, 16])
+        .width(Length::Fill)
+        .into()
 }
 
 fn top_medallion_btn<'a>(
@@ -876,3 +983,53 @@ impl shader::Program<Message> for RealDomeProgram {
 }
 
 pub fn _unused_handle(_h: &Handle) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_bar_layout_never_overlaps_and_keeps_true_center() {
+        for width in [640.0_f32, 720.0, 800.0, 920.0, 1280.0, 1600.0] {
+            for can_go_back in [false, true] {
+                for label_w in [32.0_f32, 95.0, 180.0] {
+                    let desired = if width < 920.0 { 220.0 } else { 318.0 };
+                    let layout = TopBarLayout::compute(width, can_go_back, label_w, desired);
+                    let inner_w = (width - 32.0).max(320.0);
+                    let brand_w = if layout.compact_brand { 44.0 } else { 98.0 };
+                    let left_w: f32 = if can_go_back {
+                        layout.back_w + 10.0 + brand_w
+                    } else {
+                        brand_w
+                    };
+                    let right_w = layout.util_w + 8.0 + 108.0;
+                    if layout.true_center {
+                        let center_left = (inner_w - layout.center_w) * 0.5;
+                        let center_right = center_left + layout.center_w;
+                        assert!(
+                            center_left >= left_w + 8.0,
+                            "left overlap w={width} back={can_go_back} label={label_w}: {center_left} < {}",
+                            left_w + 8.0
+                        );
+                        assert!(
+                            center_right <= inner_w - right_w - 8.0,
+                            "right overlap w={width} back={can_go_back} label={label_w}: {center_right} > {}",
+                            inner_w - right_w - 8.0
+                        );
+                    } else {
+                        assert!(
+                            left_w + layout.center_w + right_w + 16.0 <= inner_w + 0.5,
+                            "row overflow w={width} back={can_go_back} label={label_w}"
+                        );
+                    }
+                    if (!can_go_back && width >= 720.0) || width >= 920.0 {
+                        assert!(
+                            layout.true_center,
+                            "expected true_center at w={width} back={can_go_back} label={label_w}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

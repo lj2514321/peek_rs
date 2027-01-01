@@ -507,6 +507,10 @@ impl AppThemePreset {
     }
 }
 
+pub const CARD_WIDTH_MIN: f32 = 116.0;
+pub const CARD_WIDTH_MAX: f32 = 260.0;
+pub const CARD_WIDTH_DEFAULT: f32 = 168.0;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackSettings {
@@ -518,10 +522,16 @@ pub struct PlaybackSettings {
     pub long_press_speed: f64,
     #[serde(default)]
     pub theme_preset: AppThemePreset,
+    #[serde(default = "default_card_width_px")]
+    pub card_width_px: f32,
 }
 
 fn default_long_press_speed() -> f64 {
     2.0
+}
+
+fn default_card_width_px() -> f32 {
+    CARD_WIDTH_DEFAULT
 }
 
 impl Default for PlaybackSettings {
@@ -531,6 +541,7 @@ impl Default for PlaybackSettings {
             hardware_decoding_mode: HardwareDecodingMode::Automatic,
             long_press_speed: 2.0,
             theme_preset: AppThemePreset::MorandiLightSage,
+            card_width_px: CARD_WIDTH_DEFAULT,
         }
     }
 }
