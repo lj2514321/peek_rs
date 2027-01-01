@@ -26,6 +26,49 @@ pub enum SettingsSection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsMenu { HardwareDecoding, Bitrate }
+
+impl SettingsMenu {
+    pub fn options(self) -> Vec<(&'static str, Message)> {
+        match self {
+            Self::HardwareDecoding => vec![
+                ("自动 (auto-copy)", Message::SetHwdec(HardwareDecodingMode::Automatic)),
+                ("兼容软解 (no)", Message::SetHwdec(HardwareDecodingMode::Software)),
+            ],
+            Self::Bitrate => vec![
+                ("原画", Message::SetBitrate(PlaybackBitrate::Original)),
+                ("40 Mbps", Message::SetBitrate(PlaybackBitrate::Mbps40)),
+                ("20 Mbps", Message::SetBitrate(PlaybackBitrate::Mbps20)),
+                ("10 Mbps", Message::SetBitrate(PlaybackBitrate::Mbps10)),
+            ],
+        }
+    }
+
+    pub fn selected(self, settings: &peek_domain::PlaybackSettings) -> usize {
+        self.options().iter().position(|(_, message)| match message {
+            Message::SetHwdec(mode) => *mode == settings.hardware_decoding_mode,
+            Message::SetBitrate(bitrate) => *bitrate == settings.max_streaming_bitrate,
+            _ => false,
+        }).unwrap_or(0)
+    }
+
+    pub fn label(self, settings: &peek_domain::PlaybackSettings) -> String {
+        match self {
+            Self::HardwareDecoding => self.options()[self.selected(settings)].0.to_string(),
+            Self::Bitrate => match settings.max_streaming_bitrate {
+                PlaybackBitrate::Original => "原画".to_string(),
+                PlaybackBitrate::Mbps120 => "120 Mbps".to_string(),
+                PlaybackBitrate::Mbps80 => "80 Mbps".to_string(),
+                PlaybackBitrate::Mbps40 => "40 Mbps".to_string(),
+                PlaybackBitrate::Mbps20 => "20 Mbps".to_string(),
+                PlaybackBitrate::Mbps10 => "10 Mbps".to_string(),
+                PlaybackBitrate::Mbps5 => "5 Mbps".to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerPopover {
     None,
     Audio,
@@ -68,6 +111,7 @@ pub enum Message {
     WindowClose,
     WindowRawId(u64),
     WindowMoved,
+    WindowUnfocused,
     WindowResized(iced::Size),
     WindowScaleFactor(f32),
 
@@ -94,10 +138,10 @@ pub enum Message {
     SignIn,
     SignedIn(Result<AuthenticatedServer, String>),
     QuickConnectStart,
-    QuickConnectStarted(Result<(String, String), String>),
+    QuickConnectStarted(u64, Result<(String, String), String>),
     QuickConnectTick,
-    QuickConnectPolled(Result<bool, String>),
-    QuickConnectAuthDone(Result<AuthenticatedServer, String>),
+    QuickConnectPolled(u64, Result<bool, String>),
+    QuickConnectAuthDone(u64, Result<AuthenticatedServer, String>),
     QuickConnectCancel,
     SwitchSavedAccount(ServerProfile),
     SignOut,
@@ -221,6 +265,9 @@ pub enum Message {
 
     // Settings
     SettingsSelectSection(SettingsSection),
+    SettingsOpenMenu(SettingsMenu, iced::Rectangle),
+    SettingsMenuStep(i8),
+    SettingsMenuConfirm,
     SettingsToggleAdvanced(SettingsSection),
     SetThemePreset(AppThemePreset),
     SetBitrate(PlaybackBitrate),

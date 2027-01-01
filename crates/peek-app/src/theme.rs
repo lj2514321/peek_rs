@@ -45,6 +45,8 @@ pub const FONT_MONO: Font = Font {
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct PeekPalette {
+    /// Local presentation alpha, independent of the ambient GPU scene.
+    pub opacity: f32,
     pub is_light: bool,
     pub canvas: Color,
     pub canvas_lift: Color,
@@ -83,10 +85,28 @@ pub struct PeekPalette {
 }
 
 impl PeekPalette {
+    pub fn faded(mut self, opacity: f32) -> Self {
+        let opacity = opacity.clamp(0.0, 1.0);
+        self.opacity *= opacity;
+        macro_rules! fade {
+            ($($field:ident),* $(,)?) => { $(self.$field.a *= opacity;)* };
+        }
+        fade!(canvas, canvas_lift, search_surface, tonal_surface, tonal_surface_elevated,
+            tonal_border, surface_low, surface, surface_high, outline, text_primary,
+            text_secondary, text_muted, accent, accent_light, on_accent, accent_soft,
+            projector_sky, glow_blue, rating_gold, favorite_rose, warning, success,
+            danger, glass_tint, dock_tint, menu_top, menu_bottom, shadow_color,
+            card_badge_bg, track_bg);
+        self.scrim_top_alpha *= opacity;
+        self.scrim_bottom_alpha *= opacity;
+        self
+    }
+
     pub fn for_preset(preset: AppThemePreset) -> Self {
         match preset {
             // Approved M3 · 莫兰迪浅雾鼠尾草 (bright airy linen + deep sage)
             AppThemePreset::MorandiLightSage => Self {
+                opacity: 1.0,
                 is_light: true,
                 canvas: Color::from_rgb8(0xE7, 0xE3, 0xDC),
                 canvas_lift: Color::from_rgb8(0xF3, 0xF0, 0xEA),
@@ -124,6 +144,7 @@ impl PeekPalette {
                 track_bg: Color::from_rgba(0.18, 0.20, 0.22, 0.34),
             },
             AppThemePreset::ChampagneCinema => Self {
+                opacity: 1.0,
                 is_light: false,
                 canvas: Color::from_rgb8(0x23, 0x28, 0x30), // M1 Morandi Mist Blue-Slate (dark companion)
                 canvas_lift: Color::from_rgb8(0x2F, 0x35, 0x40),
@@ -161,6 +182,7 @@ impl PeekPalette {
                 track_bg: Color::from_rgba(0.957, 0.941, 0.918, 0.20),
             },
             AppThemePreset::MonochromeCinema => Self {
+                opacity: 1.0,
                 is_light: false,
                 canvas: Color::from_rgb8(0x2B, 0x28, 0x26), // M2 Morandi Oatmeal & Clay
                 canvas_lift: Color::from_rgb8(0x38, 0x34, 0x31),
@@ -214,6 +236,7 @@ impl PeekPalette {
     pub fn cinema() -> Self {
         let white = |a: f32| Color::from_rgba(1.0, 1.0, 1.0, a);
         Self {
+            opacity: 1.0,
             is_light: false,
             canvas: Color::from_rgb8(0x0B, 0x0D, 0x12),
             canvas_lift: Color::from_rgb8(0x17, 0x1B, 0x26),
@@ -336,9 +359,9 @@ pub fn smoked_panel_style(p: PeekPalette, radius: f32) -> iced::widget::containe
         background: Some(Background::Gradient(grad.into())),
         border: Border {
             color: if p.is_light {
-                Color::from_rgba(0.18, 0.20, 0.22, 0.14)
+                Color::from_rgba(0.18, 0.20, 0.22, 0.14 * p.opacity)
             } else {
-                Color::from_rgba(0.957, 0.941, 0.918, 0.20)
+                Color::from_rgba(0.957, 0.941, 0.918, 0.20 * p.opacity)
             },
             width: 1.0,
             radius: radius.into(),
@@ -374,7 +397,7 @@ pub fn primary_cta_style(
         let hovered = matches!(status, iced::widget::button::Status::Hovered);
         let pressed = matches!(status, iced::widget::button::Status::Pressed);
         let bg = if pressed {
-            Color { a: 0.88, ..p.accent }
+            Color { a: 0.88 * p.opacity, ..p.accent }
         } else if hovered {
             p.accent_light
         } else {
@@ -389,7 +412,7 @@ pub fn primary_cta_style(
                 radius: radius.into(),
             },
             shadow: Shadow {
-                color: Color { a: if hovered { 0.28 } else { 0.16 }, ..p.accent },
+                color: Color { a: (if hovered { 0.28 } else { 0.16 }) * p.opacity, ..p.accent },
                 offset: Vector::new(0.0, 5.0),
                 blur_radius: if hovered { 18.0 } else { 12.0 },
             },
@@ -421,14 +444,14 @@ pub fn slider_style(
             },
             handle: iced::widget::slider::Handle {
                 shape: iced::widget::slider::HandleShape::Circle { radius: 6.5 },
-                background: Background::Color(Color::WHITE),
+                background: Background::Color(Color { a: p.opacity, ..Color::WHITE }),
                 border_width: if active { 2.0 } else { 1.3 },
                 border_color: if active {
                     p.accent
                 } else if p.is_light {
-                    Color { a: 0.60, ..p.accent }
+                    Color { a: 0.60 * p.opacity, ..p.accent }
                 } else {
-                    Color { a: 0.55, ..p.outline }
+                    Color { a: 0.55 * p.opacity, ..p.outline }
                 },
             },
         }
@@ -445,7 +468,7 @@ pub fn pill_button_style(
         let hovered = matches!(status, iced::widget::button::Status::Hovered);
         let bg = if active {
             if hovered {
-                Color { a: 0.28, ..p.accent }
+                Color { a: 0.28 * p.opacity, ..p.accent }
             } else {
                 p.accent_soft
             }
@@ -455,7 +478,7 @@ pub fn pill_button_style(
             p.tonal_surface
         };
         let border_color = if active {
-            Color { a: 0.52, ..p.accent }
+            Color { a: 0.52 * p.opacity, ..p.accent }
         } else if hovered {
             p.outline
         } else {
@@ -622,9 +645,9 @@ pub fn input_style(
         let hovered = matches!(status, Status::Hovered);
         Style {
             background: Background::Color(if p.is_light {
-                Color::from_rgba(1.0, 1.0, 1.0, if focused { 0.88 } else { 0.62 })
+                Color::from_rgba(1.0, 1.0, 1.0, (if focused { 0.88 } else { 0.62 }) * p.opacity)
             } else {
-                Color::from_rgba(1.0, 1.0, 1.0, if focused { 0.12 } else { 0.08 })
+                Color::from_rgba(1.0, 1.0, 1.0, (if focused { 0.12 } else { 0.08 }) * p.opacity)
             }),
             border: Border {
                 color: if focused {
@@ -672,7 +695,7 @@ pub fn pick_list_style(
                         0.80
                     } else {
                         0.62
-                    },
+                    } * p.opacity,
                 )
             } else {
                 Color::from_rgba(
@@ -685,7 +708,7 @@ pub fn pick_list_style(
                         0.12
                     } else {
                         0.08
-                    },
+                    } * p.opacity,
                 )
             }),
             border: Border {
@@ -703,31 +726,44 @@ pub fn pick_list_style(
     }
 }
 
-/// Smoked translucent dropdown menu panel matching `smoked_panel_style`.
-pub fn pick_list_menu_style(p: PeekPalette) -> impl Fn(&iced::Theme) -> iced::widget::overlay::menu::Style {
-    move |_| {
-        let grad = Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, p.menu_top)
-            .add_stop(1.0, p.menu_bottom);
-        iced::widget::overlay::menu::Style {
-            background: Background::Gradient(grad.into()),
-            border: Border {
-                color: if p.is_light {
-                    Color::from_rgba(0.18, 0.20, 0.22, 0.14)
-                } else {
-                    Color::from_rgba(0.957, 0.941, 0.918, 0.20)
-                },
-                width: 1.0,
-                radius: RADIUS_MENU.into(),
-            },
-            text_color: p.text_primary,
-            selected_text_color: if p.is_light { p.accent_light } else { p.text_primary },
-            selected_background: Background::Color(p.accent_soft),
-            shadow: Shadow {
-                color: p.shadow_color,
-                offset: Vector::new(0.0, 10.0),
-                blur_radius: 24.0,
-            },
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    fn assert_transparent(background: Option<Background>) {
+        if let Some(background) = background {
+            let Background::Color(color) = background else { panic!("expected a color background") };
+            assert_eq!(color.a, 0.0);
+        }
+    }
+
+    #[test]
+    fn faded_controls_have_no_residual_fills_borders_text_or_shadows() {
+        for preset in [AppThemePreset::MorandiLightSage, AppThemePreset::ChampagneCinema, AppThemePreset::MonochromeCinema] {
+            let p = PeekPalette::for_preset(preset).faded(0.0);
+            let theme = p.iced_theme();
+            let panel = smoked_panel_style(p, RADIUS_CARD);
+            assert_eq!(panel.border.color.a, 0.0);
+            assert_eq!(panel.shadow.color.a, 0.0);
+            assert_eq!(p.menu_top.a, 0.0);
+            assert_eq!(p.menu_bottom.a, 0.0);
+            for status in [iced::widget::button::Status::Active, iced::widget::button::Status::Hovered, iced::widget::button::Status::Pressed] {
+                for style in [primary_cta_style(p, RADIUS_CAPSULE)(&theme, status),
+                    pill_button_style(p, true, RADIUS_INPUT)(&theme, status),
+                    pill_button_style(p, false, RADIUS_INPUT)(&theme, status)] {
+                    assert_transparent(style.background);
+                    assert_eq!(style.border.color.a, 0.0);
+                    assert_eq!(style.shadow.color.a, 0.0);
+                    assert_eq!(style.text_color.a, 0.0);
+                }
+            }
+            for status in [iced::widget::pick_list::Status::Active, iced::widget::pick_list::Status::Hovered,
+                iced::widget::pick_list::Status::Opened { is_hovered: true }] {
+                let style = pick_list_style(p)(&theme, status);
+                assert_transparent(Some(style.background));
+                assert_eq!(style.border.color.a, 0.0);
+                assert_eq!(style.text_color.a, 0.0);
+            }
         }
     }
 }

@@ -13,6 +13,7 @@ mod recommendations;
 mod regression_tests;
 mod theme;
 mod toast;
+mod ui_motion;
 mod updater;
 mod views;
 mod widgets;
@@ -44,7 +45,7 @@ use dock::tab_index;
 use gpu_backend::{select_gpu_backend, BackendChoice};
 use image_cache::{cache_key_for_url, load_image_rgba, prune_default_disk_cache, ImageCache};
 use local_library::LibraryDraft;
-use messages::{HomeFeed, LibraryShelf, Message, Page, PlayerPopover, SettingsSection, Tab};
+use messages::{HomeFeed, LibraryShelf, Message, Page, PlayerPopover, SettingsMenu, SettingsSection, Tab};
 use motion::MotionState;
 use recommendations::{DailyPicks, PicksRequest, PicksResult};
 use theme::PeekPalette;
@@ -267,6 +268,7 @@ struct PeekApp {
     context_menu: Option<(MediaItem, [f32; 2])>,
     confirm_remove_local: Option<(String, String)>,
     qc_modal_open: bool,
+    qc_request_id: u64,
     qc_secret: Option<String>,
     qc_code: Option<String>,
     qc_status: String,
@@ -279,6 +281,8 @@ struct PeekApp {
 
     // Settings page 2-level navigation & session-only advanced disclosure
     settings_section: SettingsSection,
+    settings_menu: Option<(SettingsMenu, iced::Rectangle)>,
+    settings_menu_index: usize,
     settings_storage_advanced: bool,
     settings_updates_advanced: bool,
 
@@ -485,6 +489,7 @@ impl PeekApp {
             context_menu: None,
             confirm_remove_local: None,
             qc_modal_open: false,
+            qc_request_id: 0,
             qc_secret: None,
             qc_code: None,
             qc_status: String::new(),
@@ -495,11 +500,15 @@ impl PeekApp {
             home_rail_max_extents: HashMap::new(),
             shift_held: false,
             settings_section: SettingsSection::default(),
+            settings_menu: None,
+            settings_menu_index: 0,
             settings_storage_advanced: false,
             settings_updates_advanced: false,
             update_state: updater::UpdateState::new(updater::detect_install_kind()),
             update_download: None,
         };
+
+        app.motion.ui = ui_motion::UiMotion::new(app.compact_dock, app.settings.auto_check_updates);
 
         let hwnd_task = window::oldest()
             .and_then(window::raw_id::<Message>)
@@ -594,6 +603,7 @@ impl PeekApp {
 
     fn dock_accepts_pointer(&self) -> bool {
         matches!(self.page, Page::Tab(_))
+            && !self.motion.ui.blocks_body()
             && self.motion.dock_retract.value < 0.25
             && !self.shortcuts_modal_open
             && !self.qc_modal_open
@@ -613,6 +623,38 @@ impl PeekApp {
     }
 
     fn update(&mut self, msg: Message) -> Task<Message> {
+        let task = self.update_inner(msg);
+        self.sync_ui_motion(Instant::now());
+        task
+    }
+
+    fn sync_ui_motion(&mut self, now: Instant) {
+        let ui = &mut self.motion.ui;
+        ui.section.select(self.settings_section, now);
+        for (i, tween) in ui.nav.iter_mut().enumerate() {
+            tween.retarget(if i == ui_motion::section_index(self.settings_section) { 1.0 } else { 0.0 }, ui_motion::MICRO, now);
+        }
+        for (tween, on, seconds) in [
+            (&mut ui.compact_dock, self.compact_dock, ui_motion::MICRO),
+            (&mut ui.auto_check, self.settings.auto_check_updates, ui_motion::MICRO),
+            (&mut ui.storage_advanced, self.settings_storage_advanced, ui_motion::DISCLOSURE),
+            (&mut ui.updates_advanced, self.settings_updates_advanced, ui_motion::DISCLOSURE),
+        ] { tween.retarget(if on { 1.0 } else { 0.0 }, seconds, now); }
+        ui.search.set(self.search_dropdown_open.then_some(()), now);
+        ui.shortcuts.set(self.shortcuts_modal_open.then_some(()), now);
+        ui.sort.set(self.lib_sort_menu_open.then_some(()), now);
+        ui.filter.set(self.lib_filter_dialog_open.then_some(()), now);
+        ui.update.set(self.update_state.modal_open.then_some(()), now);
+        ui.settings_menu.set(self.settings_menu, now);
+        ui.context.reconcile(self.context_menu.as_ref(), now);
+        ui.confirm.reconcile(self.confirm_remove_local.as_ref(), now);
+        ui.quick_connect.set(self.qc_modal_open.then(|| ui_motion::QuickConnectVisual {
+            code: self.qc_code.clone(), status: self.qc_status.clone(), busy: self.qc_busy,
+        }), now);
+        ui.toast.set(self.toast.text().map(str::to_owned), now);
+    }
+
+    fn update_inner(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::WindowDrag => return window::oldest().and_then(window::drag),
             Message::WindowMinimize => {
@@ -640,13 +682,22 @@ impl PeekApp {
                 }
             }
             Message::WindowMoved => self.sync_window_frame(),
+            Message::WindowUnfocused => {
+                self.shift_held = false;
+                self.settings_menu = None;
+                self.context_menu = None;
+                self.search_dropdown_open = false;
+                self.lib_sort_menu_open = false;
+            }
             Message::WindowResized(size) => {
                 self.window_size = size;
+                self.settings_menu = None;
                 self.motion.cancel_dock_pointer();
                 self.sync_detail_poster();
                 self.sync_window_frame();
             }
             Message::WindowScaleFactor(sf) => {
+                self.settings_menu = None;
                 if sf.is_finite() && sf > 0.0 {
                     self.scale_factor = sf;
                     self.sync_window_frame();
@@ -654,6 +705,7 @@ impl PeekApp {
             }
 
             Message::SwitchTab(tab) => {
+                self.settings_menu = None;
                 if matches!(self.page, Page::Player) {
                     let stopped = self.update(Message::PlayerStop);
                     let navigate = self.update(Message::SwitchTab(tab));
@@ -734,6 +786,12 @@ impl PeekApp {
                 }
             }
             Message::CloseOverlays => {
+                self.settings_menu = None;
+                self.qc_request_id = self.qc_request_id.wrapping_add(1);
+                self.qc_modal_open = false;
+                self.qc_secret = None;
+                self.qc_code = None;
+                self.qc_busy = false;
                 self.search_dropdown_open = false;
                 self.shortcuts_modal_open = false;
                 self.context_menu = None;
@@ -1896,6 +1954,10 @@ impl PeekApp {
                     return Task::none();
                 };
                 self.qc_modal_open = true;
+                self.qc_request_id = self.qc_request_id.wrapping_add(1);
+                let request_id = self.qc_request_id;
+                self.qc_secret = None;
+                self.qc_code = None;
                 self.qc_busy = true;
                 self.qc_status = "正在向服务器申请验证码...".into();
                 let client = self.client.clone();
@@ -1908,10 +1970,13 @@ impl PeekApp {
                             .map(|st| (st.secret, st.code))
                             .map_err(|e| e.to_string())
                     },
-                    Message::QuickConnectStarted,
+                    move |result| Message::QuickConnectStarted(request_id, result),
                 );
             }
-            Message::QuickConnectStarted(res) => {
+            Message::QuickConnectStarted(request_id, res) => {
+                if request_id != self.qc_request_id || !self.qc_modal_open {
+                    return Task::none();
+                }
                 self.qc_busy = false;
                 match res {
                     Ok((secret, code)) => {
@@ -1925,9 +1990,11 @@ impl PeekApp {
                 }
             }
             Message::QuickConnectTick => {
+                if !self.qc_modal_open { return Task::none(); }
                 if let (Some(srv), Some(secret)) = (self.discovered.clone(), self.qc_secret.clone()) {
                     let client = self.client.clone();
                     let dev = self.device_id.clone();
+                    let request_id = self.qc_request_id;
                     return Task::perform(
                         async move {
                             client
@@ -1936,37 +2003,47 @@ impl PeekApp {
                                 .map(|st| st.authenticated)
                                 .map_err(|e| e.to_string())
                         },
-                        Message::QuickConnectPolled,
+                        move |result| Message::QuickConnectPolled(request_id, result),
                     );
                 }
             }
-            Message::QuickConnectPolled(res) => match res {
-                Ok(true) => {
-                    if let (Some(srv), Some(secret)) = (self.discovered.clone(), self.qc_secret.clone()) {
-                        self.qc_status = "已授权，正在交换会话凭据...".into();
-                        let client = self.client.clone();
-                        let dev = self.device_id.clone();
-                        return Task::perform(
-                            async move {
-                                client
-                                    .authenticate_quick_connect(&srv, &secret, &dev)
-                                    .await
-                                    .map_err(|e| e.to_string())
-                            },
-                            Message::QuickConnectAuthDone,
-                        );
-                    }
+            Message::QuickConnectPolled(request_id, res) => {
+                if request_id != self.qc_request_id || !self.qc_modal_open {
+                    return Task::none();
                 }
-                Ok(false) => {}
-                Err(e) => self.qc_status = format!("轮询异常：{e}"),
-            },
-            Message::QuickConnectAuthDone(res) => {
+                match res {
+                    Ok(true) => {
+                        if let (Some(srv), Some(secret)) = (self.discovered.clone(), self.qc_secret.clone()) {
+                            self.qc_status = "已授权，正在交换会话凭据...".into();
+                            let client = self.client.clone();
+                            let dev = self.device_id.clone();
+                            return Task::perform(
+                                async move {
+                                    client
+                                        .authenticate_quick_connect(&srv, &secret, &dev)
+                                        .await
+                                        .map_err(|e| e.to_string())
+                                },
+                                move |result| Message::QuickConnectAuthDone(request_id, result),
+                            );
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(e) => self.qc_status = format!("轮询异常：{e}"),
+                }
+            }
+            Message::QuickConnectAuthDone(request_id, res) => {
+                if request_id != self.qc_request_id || !self.qc_modal_open {
+                    return Task::none();
+                }
                 self.qc_modal_open = false;
+                self.qc_busy = false;
                 self.qc_secret = None;
                 self.qc_code = None;
                 return self.update(Message::SignedIn(res));
             }
             Message::QuickConnectCancel => {
+                self.qc_request_id = self.qc_request_id.wrapping_add(1);
                 self.qc_modal_open = false;
                 self.qc_secret = None;
                 self.qc_code = None;
@@ -2097,6 +2174,7 @@ impl PeekApp {
                 let _ = self.storage.save_playback_settings(&self.settings);
             }
             Message::SetBitrate(b) => {
+                self.settings_menu = None;
                 self.settings.max_streaming_bitrate = b;
                 let _ = self.storage.save_playback_settings(&self.settings);
                 if matches!(self.page, Page::Player) && self.player_popover == PlayerPopover::Quality {
@@ -2104,6 +2182,7 @@ impl PeekApp {
                 }
             }
             Message::SetHwdec(m) => {
+                self.settings_menu = None;
                 self.settings.hardware_decoding_mode = m;
                 let _ = self.storage.save_playback_settings(&self.settings);
             }
@@ -2115,6 +2194,7 @@ impl PeekApp {
                 self.toast = Toast::status("已清理媒体与图片内存缓存");
             }
             Message::SettingsSelectSection(section) => {
+                self.settings_menu = None;
                 if self.settings_section != section {
                     self.settings_section = section;
                     self.motion.main_scroll.jump_to(0.0);
@@ -2123,6 +2203,28 @@ impl PeekApp {
                         iced::widget::Id::new("main_scroll"),
                         iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
                     );
+                }
+            }
+            Message::SettingsOpenMenu(kind, bounds) => {
+                if self.settings_menu.is_some_and(|(current, _)| current == kind) {
+                    self.settings_menu = None;
+                } else {
+                    self.settings_menu = Some((kind, bounds));
+                    self.settings_menu_index = kind.selected(&self.settings);
+                    self.motion.ui.settings_menu_index = self.settings_menu_index;
+                }
+            }
+            Message::SettingsMenuStep(step) => {
+                if let Some((kind, _)) = self.settings_menu {
+                    let len = kind.options().len() as i32;
+                    self.settings_menu_index = (self.settings_menu_index as i32 + step as i32).rem_euclid(len) as usize;
+                    self.motion.ui.settings_menu_index = self.settings_menu_index;
+                }
+            }
+            Message::SettingsMenuConfirm => {
+                if let Some((kind, _)) = self.settings_menu {
+                    let options = kind.options();
+                    return self.update(options[self.settings_menu_index.min(options.len() - 1)].1.clone());
                 }
             }
             Message::SettingsToggleAdvanced(section) => match section {
@@ -3127,6 +3229,7 @@ impl PeekApp {
 
     fn subscription(&self) -> Subscription<Message> {
         let geometry = window::events().filter_map(|(_, event)| match event {
+            window::Event::Unfocused => Some(Message::WindowUnfocused),
             window::Event::Moved(_) => Some(Message::WindowMoved),
             window::Event::Resized(size) => Some(Message::WindowResized(size)),
             window::Event::Rescaled(scale) => Some(Message::WindowScaleFactor(scale)),
@@ -3158,6 +3261,9 @@ impl PeekApp {
         });
 
         let pointer = iced::event::listen_with(|event, _status, _window| match event {
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                Some(Message::ShiftModifierChanged(modifiers.contains(Modifiers::SHIFT)))
+            }
             iced::Event::Mouse(mouse::Event::CursorLeft)
             | iced::Event::Window(window::Event::Unfocused) => Some(Message::DockPointerLost),
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
@@ -3248,7 +3354,8 @@ impl PeekApp {
             if self.active_plan.is_some() {
                 subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::PlayerTick));
             }
-        } else if self.search_dropdown_open
+        } else if self.motion.ui.blocks_body()
+            || self.search_dropdown_open
             || self.shortcuts_modal_open
             || self.context_menu.is_some()
             || self.confirm_remove_local.is_some()
@@ -3256,11 +3363,15 @@ impl PeekApp {
             || self.lib_filter_dialog_open
             || self.update_state.modal_open
         {
-            let keys_close = keyboard::listen().filter_map(|event| match event {
+            let settings_menu_open = self.settings_menu.is_some();
+            let keys_close = keyboard::listen().with(settings_menu_open).filter_map(|(settings_menu_open, event)| match event {
                 keyboard::Event::KeyPressed {
                     key: Key::Named(Named::Escape),
                     ..
                 } => Some(Message::CloseOverlays),
+                keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowDown), .. } if settings_menu_open => Some(Message::SettingsMenuStep(1)),
+                keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowUp), .. } if settings_menu_open => Some(Message::SettingsMenuStep(-1)),
+                keyboard::Event::KeyPressed { key: Key::Named(Named::Enter), .. } if settings_menu_open => Some(Message::SettingsMenuConfirm),
                 _ => None,
             });
             subs.push(keys_close);

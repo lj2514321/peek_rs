@@ -30,8 +30,9 @@ use crate::widgets::controls::{glass_capsule_alpha, keycap, window_rim};
 use crate::widgets::hover_button::hover_btn;
 use crate::widgets::dialogs::{
     confirm_dialog, context_menu, library_filter_dialog, library_sort_menu, quick_connect_dialog,
-    search_dropdown, shortcuts_modal, update_dialog,
+    search_dropdown, shortcuts_modal, update_dialog, settings_menu,
 };
+use crate::widgets::motion_surface::MotionSurface;
 use crate::widgets::smooth_scroll::{OverscrollTranslate, SmoothScrollArea};
 
 /// Height of the floating top strip (`40px` content + `2 × 7px` padding). Overlays that catch
@@ -128,7 +129,7 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
         44.0
     };
 
-    let has_modal_overlay = s.search_dropdown_open
+    let has_modal_overlay = m.ui.blocks_body() || s.search_dropdown_open
         || s.shortcuts_modal_open
         || s.context_menu.is_some()
         || s.confirm_remove_local.is_some()
@@ -214,7 +215,9 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
     if s.lib_bulk_mode && matches!(s.page, Page::Tab(Tab::Library)) {
         bottom_col = bottom_col.push(browse::build_bulk_action_bar(&s));
     }
-    if let Some(msg) = s.toast {
+    if let Some(msg) = s.toast.or(m.ui.toast.payload.as_deref()) {
+        let frame = m.ui.toast.frame(s.toast.is_some());
+        let p = p.faded(frame.progress);
         let snack = container(
             row![
                 icon(Icon::Info, 14.0, p.accent),
@@ -230,7 +233,9 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
             .padding([8, 16]),
         )
         .style(move |_| smoked_panel_style(p, RADIUS_CAPSULE));
-        bottom_col = bottom_col.push(snack);
+        bottom_col = bottom_col.push(MotionSurface::new(snack)
+            .translate(0.0, 10.0 * (1.0 - frame.progress))
+            .interactive(frame.interactive).reveal(frame.progress));
     }
 
     let dock_layout = m.dock_layout(s.window_size, s.compact_dock);
@@ -350,22 +355,23 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
     }
 
     // Floating overlays (live search dropdown, context menu, shortcuts, confirm dialog, Quick Connect)
-    if s.search_dropdown_open {
+    if s.search_dropdown_open || m.ui.search.mounted() {
         root_layers = root_layers.push(search_dropdown(
             s.search_input,
             s.search_history,
             s.search_results,
             s.search_loading,
             p,
+            m.ui.search.frame(s.search_dropdown_open),
         ));
     }
-    if let Some((item, pos)) = s.context_menu {
-        root_layers = root_layers.push(context_menu(item, pos, s.window_size, p));
+    if let Some((item, pos)) = s.context_menu.or_else(|| m.ui.context.payload.as_ref().map(|(item, pos)| (item, *pos))) {
+        root_layers = root_layers.push(context_menu(item, pos, s.window_size, p, m.ui.context.frame(s.context_menu.is_some())));
     }
-    if s.shortcuts_modal_open {
-        root_layers = root_layers.push(shortcuts_modal(p));
+    if s.shortcuts_modal_open || m.ui.shortcuts.mounted() {
+        root_layers = root_layers.push(shortcuts_modal(p, m.ui.shortcuts.frame(s.shortcuts_modal_open)));
     }
-    if let Some((_id, name)) = s.confirm_remove_local {
+    if let Some((_id, name)) = s.confirm_remove_local.or_else(|| m.ui.confirm.payload.as_ref().map(|(id, name)| (id.as_str(), name.as_str()))) {
         let msg_body = format!(
             "将移除「{name}」的索引记录，不会删除磁盘上的原始视频文件或服务器端观看记录。"
         );
@@ -377,20 +383,23 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
             "确认移除",
             Message::ConfirmRemoveLocal,
             p,
+            m.ui.confirm.frame(s.confirm_remove_local.is_some()),
         ));
     }
-    if s.qc_modal_open {
+    if s.qc_modal_open || m.ui.quick_connect.mounted() {
+        let visual = m.ui.quick_connect.payload.as_ref();
         root_layers = root_layers.push(quick_connect_dialog(
-            s.qc_code,
-            s.qc_status,
-            s.qc_busy,
+            visual.and_then(|v| v.code.as_deref()).or(s.qc_code),
+            visual.map(|v| v.status.as_str()).unwrap_or(s.qc_status),
+            visual.map(|v| v.busy).unwrap_or(s.qc_busy),
             p,
+            m.ui.quick_connect.frame(s.qc_modal_open),
         ));
     }
-    if s.lib_sort_menu_open {
-        root_layers = root_layers.push(library_sort_menu(s.lib_sort, p));
+    if s.lib_sort_menu_open || m.ui.sort.mounted() {
+        root_layers = root_layers.push(library_sort_menu(s.lib_sort, p, m.ui.sort.frame(s.lib_sort_menu_open)));
     }
-    if s.lib_filter_dialog_open {
+    if s.lib_filter_dialog_open || m.ui.filter.mounted() {
         root_layers = root_layers.push(library_filter_dialog(
             s.lib_filter_draft_kind,
             s.lib_filter_draft_status,
@@ -398,10 +407,15 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
             s.lib_filter_draft_year,
             s.lib_filter_year_error,
             p,
+            m.ui.filter.frame(s.lib_filter_dialog_open),
         ));
     }
-    if s.update.modal_open {
-        root_layers = root_layers.push(update_dialog(s.update, s.settings, p));
+    if s.update.modal_open || m.ui.update.mounted() {
+        root_layers = root_layers.push(update_dialog(s.update, s.settings, p, m.ui.update.frame(s.update.modal_open)));
+    }
+    if let Some((kind, bounds)) = m.ui.settings_menu.payload {
+        root_layers = root_layers.push(settings_menu(kind, bounds, m.ui.settings_menu_index,
+            s.settings, s.window_size, p, m.ui.settings_menu.frame(m.ui.settings_menu_is_open())));
     }
 
     if s.rounded_window {

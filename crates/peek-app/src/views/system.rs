@@ -3,24 +3,25 @@
 
 use iced::font::{Family, Font, Weight};
 use iced::widget::{
-    button, column, container, pick_list, row, slider, stack, text, text_input, Space,
+    button, column, container, row, slider, text, text_input, Space,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use peek_domain::{
-    AppThemePreset, HardwareDecodingMode, PlaybackBitrate, ServerKind, CARD_WIDTH_MAX,
+    AppThemePreset, ServerKind, CARD_WIDTH_MAX,
     CARD_WIDTH_MIN,
 };
 
 use crate::icons::{icon, Icon};
-use crate::messages::{Message, SettingsSection, Tab};
+use crate::messages::{Message, SettingsMenu, SettingsSection, Tab};
 use crate::theme::{
-    input_style, panel_style, pick_list_menu_style, pick_list_style, pill_button_style,
-    primary_cta_style, slider_style, stage_panel_style, PeekPalette, FONT_BODY, FONT_DISPLAY,
+    input_style, panel_style, pick_list_style, pill_button_style,
+    primary_cta_style, slider_style, stage_panel_style, PeekPalette, FONT_DISPLAY,
     FONT_MONO, RADIUS_CAPSULE, RADIUS_CARD, RADIUS_INPUT,
 };
 use crate::updater::{UpdateStatus, APP_VERSION};
 use crate::views::ViewState;
 use crate::widgets::controls::{liquid_toggle, meta_pill, page_header};
+use crate::widgets::motion_surface::MotionSurface;
 
 pub fn build_login_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let p = s.palette;
@@ -361,47 +362,6 @@ impl SettingsSection {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HwdecOption(HardwareDecodingMode);
-
-impl std::fmt::Display for HwdecOption {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self.0 {
-            HardwareDecodingMode::Automatic => "自动 (auto-copy)",
-            HardwareDecodingMode::Software => "兼容软解 (no)",
-        })
-    }
-}
-
-const HWDEC_OPTIONS: [HwdecOption; 2] = [
-    HwdecOption(HardwareDecodingMode::Automatic),
-    HwdecOption(HardwareDecodingMode::Software),
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BitrateOption(PlaybackBitrate);
-
-impl std::fmt::Display for BitrateOption {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self.0 {
-            PlaybackBitrate::Original => "原画",
-            PlaybackBitrate::Mbps40 => "40 Mbps",
-            PlaybackBitrate::Mbps20 => "20 Mbps",
-            PlaybackBitrate::Mbps10 => "10 Mbps",
-            PlaybackBitrate::Mbps120 => "120 Mbps",
-            PlaybackBitrate::Mbps80 => "80 Mbps",
-            PlaybackBitrate::Mbps5 => "5 Mbps",
-        })
-    }
-}
-
-const BITRATE_OPTIONS: [BitrateOption; 4] = [
-    BitrateOption(PlaybackBitrate::Original),
-    BitrateOption(PlaybackBitrate::Mbps40),
-    BitrateOption(PlaybackBitrate::Mbps20),
-    BitrateOption(PlaybackBitrate::Mbps10),
-];
-
 pub fn build_settings_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let p = s.palette;
     let narrow = s.window_size.width < 920.0;
@@ -415,18 +375,31 @@ pub fn build_settings_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         None,
         p,
     );
-    let section_card = build_section_card(active, build_section_rows(s, active, p), p, narrow);
+    let switch = &s.motion.ui.section;
+    let use_motion = switch.target == active;
+    let displayed = if use_motion { switch.displayed } else { active };
+    let progress = if use_motion { switch.opacity.value } else { 1.0 };
+    let content_palette = p.faded(progress);
+    let section_card = build_section_card(displayed, build_section_rows(s, displayed, content_palette), content_palette, narrow);
+    let travel = if switch.departing() { -6.0 } else { 8.0 } * switch.direction;
+    let section_card: Element<'a, Message> = MotionSurface::new(section_card)
+        .translate(0.0, travel * (1.0 - progress))
+        .interactive(!use_motion || !switch.departing())
+        .resize_on(crate::ui_motion::section_index(displayed))
+        .into();
+    let nav_progress = std::array::from_fn(|i| if use_motion { s.motion.ui.nav[i].value }
+        else if i == crate::ui_motion::section_index(active) { 1.0 } else { 0.0 });
 
     let gap = if narrow { 10.0 } else { 16.0 };
     let mut col: iced::widget::Column<'a, Message> = column![header].spacing(gap);
     if narrow {
         col = col
-            .push(build_settings_tabs(active, has_update, p))
+            .push(build_settings_tabs(active, has_update, nav_progress, p))
             .push(section_card);
     } else {
         col = col.push(
             row![
-                build_settings_sidebar(active, has_update, p),
+                build_settings_sidebar(active, has_update, nav_progress, p),
                 section_card,
             ]
             .spacing(20)
@@ -437,51 +410,20 @@ pub fn build_settings_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     col.into()
 }
 
-fn settings_nav_style(
-    p: PeekPalette,
-    active: bool,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+fn settings_nav_style(p: PeekPalette, progress: f32) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let bg = if active {
-            let alpha = if p.is_light {
-                if hovered { 0.28 } else { 0.18 }
-            } else if hovered {
-                0.18
-            } else {
-                0.11
-            };
-            Color { a: alpha, ..p.accent }
-        } else if hovered {
-            p.surface
-        } else {
-            Color::TRANSPARENT
-        };
-        let border_color = if active {
-            Color { a: 0.55, ..p.accent }
-        } else if hovered {
-            p.outline
-        } else {
-            Color::TRANSPARENT
-        };
+        let t = progress.clamp(0.0, 1.0);
+        let alpha = if p.is_light { if hovered { 0.28 } else { 0.18 } }
+            else if hovered { 0.18 } else { 0.11 };
+        let idle = if hovered { p.surface } else { Color::TRANSPARENT };
+        let lerp = |a: Color, b: Color| Color { r: a.r + (b.r-a.r)*t, g: a.g + (b.g-a.g)*t,
+            b: a.b + (b.b-a.b)*t, a: a.a + (b.a-a.a)*t };
         button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: if active {
-                if p.is_light {
-                    p.accent_light
-                } else {
-                    p.text_primary
-                }
-            } else if hovered {
-                p.text_primary
-            } else {
-                p.text_secondary
-            },
-            border: Border {
-                color: border_color,
-                width: 1.0,
-                radius: RADIUS_INPUT.into(),
-            },
+            background: Some(Background::Color(lerp(idle, Color { a: alpha * p.opacity, ..p.accent }))),
+            text_color: lerp(p.text_secondary, if p.is_light { p.accent_light } else { p.text_primary }),
+            border: Border { color: lerp(if hovered { p.outline } else { Color::TRANSPARENT }, Color { a: 0.55, ..p.accent }),
+                width: 1.0, radius: RADIUS_INPUT.into() },
             ..Default::default()
         }
     }
@@ -508,6 +450,7 @@ fn update_badge_dot<'a>(p: PeekPalette) -> Element<'a, Message> {
 fn build_settings_sidebar<'a>(
     active: SettingsSection,
     has_update: bool,
+    nav_progress: [f32; 5],
     p: PeekPalette,
 ) -> Element<'a, Message> {
     let mut col: iced::widget::Column<'a, Message> = column![].spacing(4);
@@ -536,7 +479,7 @@ fn build_settings_sidebar<'a>(
                 .on_press(Message::SettingsSelectSection(section))
                 .width(Length::Fill)
                 .padding([10, 12])
-                .style(settings_nav_style(p, selected)),
+                .style(settings_nav_style(p, nav_progress[crate::ui_motion::section_index(section)])),
         );
     }
     container(col)
@@ -549,6 +492,7 @@ fn build_settings_sidebar<'a>(
 fn build_settings_tabs<'a>(
     active: SettingsSection,
     has_update: bool,
+    nav_progress: [f32; 5],
     p: PeekPalette,
 ) -> Element<'a, Message> {
     let mut tabs: iced::widget::Row<'a, Message> = row![].spacing(4).width(Length::Fill);
@@ -579,7 +523,7 @@ fn build_settings_tabs<'a>(
             .on_press(Message::SettingsSelectSection(section))
             .padding([5, 6])
             .width(Length::Fill)
-            .style(settings_nav_style(p, selected)),
+            .style(settings_nav_style(p, nav_progress[crate::ui_motion::section_index(section)])),
         );
     }
     container(tabs)
@@ -695,8 +639,8 @@ fn setting_row_text<'a>(
     )
 }
 
-fn theme_swatch<'a>(preset: AppThemePreset) -> Element<'a, Message> {
-    let pal = PeekPalette::for_preset(preset);
+fn theme_swatch<'a>(preset: AppThemePreset, opacity: f32) -> Element<'a, Message> {
+    let pal = PeekPalette::for_preset(preset).faded(opacity);
     let core = container(Space::new().width(Length::Fixed(7.0)).height(Length::Fixed(7.0)))
         .style(move |_| iced::widget::container::Style {
             background: Some(Background::Color(pal.canvas)),
@@ -714,7 +658,7 @@ fn theme_swatch<'a>(preset: AppThemePreset) -> Element<'a, Message> {
         .style(move |_| iced::widget::container::Style {
             background: Some(Background::Color(pal.accent)),
             border: Border {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.14),
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.14 * opacity),
                 width: 1.0,
                 radius: 7.0.into(),
             },
@@ -737,7 +681,7 @@ fn theme_option_style(
             } else {
                 0.08
             };
-            Color { a: alpha, ..p.accent }
+            Color { a: alpha * p.opacity, ..p.accent }
         } else if hovered {
             p.surface
         } else {
@@ -745,7 +689,7 @@ fn theme_option_style(
         };
         let border_color = if active {
             Color {
-                a: if p.is_light { 0.58 } else { 0.86 },
+                a: (if p.is_light { 0.58 } else { 0.86 }) * p.opacity,
                 ..p.accent
             }
         } else if hovered {
@@ -786,7 +730,7 @@ fn theme_option<'a>(
     button(
         container(
             row![
-                theme_swatch(preset),
+                theme_swatch(preset, p.opacity),
                 text(label)
                     .size(12)
                     .font(if active { FONT_NAV_ACTIVE } else { FONT_NAV })
@@ -804,22 +748,23 @@ fn theme_option<'a>(
     .into()
 }
 
-fn dropdown_chevron<'a>(
-    field: Element<'a, Message>,
-    p: PeekPalette,
-) -> Element<'a, Message> {
-    let chevron = container(icon(Icon::ChevronDown, 13.0, p.text_secondary))
+fn settings_select<'a>(kind: SettingsMenu, s: &ViewState<'a>, p: PeekPalette) -> Element<'a, Message> {
+    let opened = s.motion.ui.settings_menu.payload.as_ref().is_some_and(|(current, _)| *current == kind);
+    let field = button(row![
+        text(kind.label(s.settings)).size(12.5),
+        Space::new().width(Length::Fill),
+        icon(if opened { Icon::ChevronUp } else { Icon::ChevronDown }, 13.0, p.text_secondary),
+    ].spacing(8).align_y(Alignment::Center))
+        .on_press(Message::SettingsOpenMenu(kind, iced::Rectangle::default()))
         .width(Length::Fixed(220.0))
-        .height(Length::Fill)
-        .align_x(Alignment::End)
-        .align_y(Alignment::Center)
-        .padding(Padding {
-            top: 0.0,
-            right: 11.0,
-            bottom: 0.0,
-            left: 0.0,
+        .padding([9, 12])
+        .style(move |theme, status| {
+            let native = pick_list_style(p)(theme, if opened { iced::widget::pick_list::Status::Opened { is_hovered: true } }
+                else if matches!(status, button::Status::Hovered) { iced::widget::pick_list::Status::Hovered }
+                else { iced::widget::pick_list::Status::Active });
+            button::Style { background: Some(native.background), text_color: native.text_color, border: native.border, ..Default::default() }
         });
-    stack![field, chevron].into()
+    MotionSurface::new(field).menu_anchor().into()
 }
 
 fn build_section_rows<'a>(
@@ -927,52 +872,15 @@ fn appearance_rows<'a>(s: &ViewState<'a>, p: PeekPalette) -> Vec<Element<'a, Mes
         setting_row_text(
             "紧凑悬浮底栏",
             "缩小底部悬浮栏图标与间距，快捷键 Ctrl+B",
-            liquid_toggle(s.compact_dock, Message::ToggleCompactDock, p),
+            liquid_toggle(s.motion.ui.compact_dock.value, Message::ToggleCompactDock, p),
             p,
         ),
     ]
 }
 
 fn playback_rows<'a>(s: &ViewState<'a>, p: PeekPalette) -> Vec<Element<'a, Message>> {
-    let hwdec_field: Element<'a, Message> = pick_list(
-        &HWDEC_OPTIONS[..],
-        Some(HwdecOption(s.settings.hardware_decoding_mode)),
-        |choice: HwdecOption| Message::SetHwdec(choice.0),
-    )
-    .padding(Padding {
-        top: 9.0,
-        right: 32.0,
-        bottom: 9.0,
-        left: 12.0,
-    })
-    .text_size(12.5)
-    .font(FONT_BODY)
-    .width(Length::Fixed(220.0))
-    .handle(pick_list::Handle::None)
-    .style(pick_list_style(p))
-    .menu_style(pick_list_menu_style(p))
-    .into();
-    let hwdec = dropdown_chevron(hwdec_field, p);
-
-    let bitrate_field: Element<'a, Message> = pick_list(
-        &BITRATE_OPTIONS[..],
-        Some(BitrateOption(s.settings.max_streaming_bitrate)),
-        |choice: BitrateOption| Message::SetBitrate(choice.0),
-    )
-    .padding(Padding {
-        top: 9.0,
-        right: 32.0,
-        bottom: 9.0,
-        left: 12.0,
-    })
-    .text_size(12.5)
-    .font(FONT_BODY)
-    .width(Length::Fixed(220.0))
-    .handle(pick_list::Handle::None)
-    .style(pick_list_style(p))
-    .menu_style(pick_list_menu_style(p))
-    .into();
-    let bitrate = dropdown_chevron(bitrate_field, p);
+    let hwdec = settings_select(SettingsMenu::HardwareDecoding, s, p);
+    let bitrate = settings_select(SettingsMenu::Bitrate, s, p);
 
     vec![
         setting_row_text(
@@ -997,9 +905,9 @@ fn danger_pill_style(
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let bg = if hovered {
             if p.is_light {
-                Color { a: 0.16, ..p.danger }
+                Color { a: 0.16 * p.opacity, ..p.danger }
             } else {
-                Color { a: 0.26, ..p.danger }
+                Color { a: 0.26 * p.opacity, ..p.danger }
             }
         } else if p.is_light {
             p.tonal_surface
@@ -1011,7 +919,7 @@ fn danger_pill_style(
             text_color: p.danger,
             border: Border {
                 color: if hovered {
-                    Color { a: 0.55, ..p.danger }
+                    Color { a: 0.55 * p.opacity, ..p.danger }
                 } else {
                     p.tonal_border
                 },
@@ -1098,6 +1006,7 @@ fn storage_rows<'a>(s: &ViewState<'a>, p: PeekPalette) -> Vec<Element<'a, Messag
     let advanced = advanced_disclosure(
         SettingsSection::Storage,
         s.settings_storage_advanced,
+        s.motion.ui.storage_advanced.value,
         gpu_detail_rows(s, p),
         p,
     );
@@ -1247,6 +1156,7 @@ fn update_rows<'a>(s: &ViewState<'a>, p: PeekPalette) -> Vec<Element<'a, Message
     let advanced = advanced_disclosure(
         SettingsSection::Updates,
         s.settings_updates_advanced,
+        s.motion.ui.updates_advanced.value,
         vec![setting_row(
             "GitHub 镜像前缀",
             Some(row_desc(
@@ -1273,7 +1183,7 @@ fn update_rows<'a>(s: &ViewState<'a>, p: PeekPalette) -> Vec<Element<'a, Message
             "自动检查更新",
             "启动时静默检查 GitHub Releases 正式版（自动跟随 Windows 系统代理）",
             liquid_toggle(
-                s.settings.auto_check_updates,
+                s.motion.ui.auto_check.value,
                 Message::UpdateToggleAutoCheck,
                 p,
             ),
@@ -1292,6 +1202,7 @@ fn update_rows<'a>(s: &ViewState<'a>, p: PeekPalette) -> Vec<Element<'a, Message
 fn advanced_disclosure<'a>(
     section: SettingsSection,
     expanded: bool,
+    progress: f32,
     advanced_rows: Vec<Element<'a, Message>>,
     p: PeekPalette,
 ) -> Element<'a, Message> {
@@ -1299,7 +1210,7 @@ fn advanced_disclosure<'a>(
         container(
             row![
                 icon(
-                    if expanded {
+                    if progress >= 0.5 {
                         Icon::ChevronDown
                     } else {
                         Icon::ChevronRight
@@ -1354,7 +1265,7 @@ fn advanced_disclosure<'a>(
     .into();
 
     let mut col: iced::widget::Column<'a, Message> = column![header].spacing(0);
-    if expanded {
+    {
         let mut inner: iced::widget::Column<'a, Message> = column![].spacing(0);
         for (i, row_el) in advanced_rows.into_iter().enumerate() {
             if i > 0 {
@@ -1363,14 +1274,14 @@ fn advanced_disclosure<'a>(
             inner = inner.push(row_el);
         }
         col = col.push(
-            container(inner)
+            MotionSurface::new(container(inner)
                 .width(Length::Fill)
                 .padding([4, 14])
                 .style(move |_| iced::widget::container::Style {
                     background: Some(Background::Color(if p.is_light {
                         p.tonal_surface
                     } else {
-                        Color::from_rgba(0.0, 0.0, 0.0, 0.16)
+                        Color::from_rgba(0.0, 0.0, 0.0, 0.16 * p.opacity)
                     })),
                     border: Border {
                         color: p.tonal_border,
@@ -1378,7 +1289,10 @@ fn advanced_disclosure<'a>(
                         radius: RADIUS_INPUT.into(),
                     },
                     ..Default::default()
-                }),
+                }))
+                .reveal(progress)
+                .translate(0.0, -4.0 * (1.0 - progress))
+                .interactive(expanded),
         );
     }
     col.into()
@@ -1421,7 +1335,7 @@ mod tests {
     fn settings_page_lays_out_within_bounds_at_wide_and_narrow_widths() {
         let renderer = test_renderer();
         let palette = PeekPalette::for_preset(AppThemePreset::MorandiLightSage);
-        let motion = crate::motion::MotionState::new([0.5, 0.6, 0.5], [0.8, 0.7, 0.6]);
+        let mut motion = crate::motion::MotionState::new([0.5, 0.6, 0.5], [0.8, 0.7, 0.6]);
         let settings = PlaybackSettings::default();
         let backend = BackendChoice {
             backend: "vulkan".into(),
@@ -1457,6 +1371,11 @@ mod tests {
             let max_w = (width - pad.left - pad.right).min(crate::theme::OPERATE_MAX_WIDTH);
             for section in SETTINGS_SECTIONS {
                 for expanded in [false, true] {
+                    motion.ui = crate::ui_motion::UiMotion::new(false, settings.auto_check_updates);
+                    motion.ui.section.displayed = section;
+                    motion.ui.section.target = section;
+                    motion.ui.storage_advanced = crate::ui_motion::Tween::new(if expanded { 1.0 } else { 0.0 });
+                    motion.ui.updates_advanced = crate::ui_motion::Tween::new(if expanded { 1.0 } else { 0.0 });
                     let s = ViewState {
                         palette,
                         rounded_window: false,

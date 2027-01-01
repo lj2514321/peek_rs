@@ -445,6 +445,7 @@ pub struct HeroTurn {
 /// Whenever `is_active()` returns `false`, no animation timer runs (0% idle CPU/GPU cost).
 #[derive(Debug, Clone)]
 pub struct MotionState {
+    pub ui: crate::ui_motion::UiMotion,
     pub last_tick: Instant,
     pub hero_turn: Option<HeroTurn>,
     pub queued_hero_step: i8,
@@ -503,6 +504,7 @@ pub struct MotionState {
 impl MotionState {
     pub fn new(glow_a: [f32; 3], glow_b: [f32; 3]) -> Self {
         Self {
+            ui: crate::ui_motion::UiMotion::default(),
             last_tick: Instant::now(),
             // Magic UI spring: mass=0.1, stiffness=150, damping=12 => ω=√(k/m)=38.73, ζ=c/(2√(km))=1.55.
             hero_turn: None,
@@ -550,7 +552,7 @@ impl MotionState {
     }
 
     pub fn is_active(&self) -> bool {
-        self.is_scroll_active()
+        self.ui.active() || self.is_scroll_active()
             || self.hero_turn.is_some()
             || self.dock_scrubbing
             || self.dock_zoom.iter().any(|spring| !spring.is_settled())
@@ -1005,6 +1007,7 @@ impl MotionState {
     /// Advance the springs, transition, shared poster, and scroll springs on the same clock.
     /// Returns `(scroll_id, axis, new_offset)` pairs for axes that moved and need `operation::scroll_to`.
     pub fn tick(&mut self, now: Instant, on_tab_page: bool) -> Vec<(&'static str, ScrollAxis, f32)> {
+        self.ui.tick(now);
         let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.001, 0.05);
         self.last_tick = now;
         if let Some(turn) = &mut self.hero_turn {

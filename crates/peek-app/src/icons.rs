@@ -155,12 +155,57 @@ pub fn icon<'a>(kind: Icon, size: f32, color: Color) -> iced::widget::Svg<'a> {
     iced::widget::svg(handle)
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
-        .style(move |_theme, _status| svg::Style { color: Some(color) })
+        // SVG tinting uses RGB only in iced_wgpu. Carry alpha through the draw primitive.
+        .opacity(color.a)
+        .style(move |_theme, _status| svg::Style { color: Some(Color { a: 1.0, ..color }) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::{Headless, Renderer as _};
+    use iced::advanced::widget::Tree;
+    use iced::{Element, Point, Rectangle, Size};
+
+    fn render_check(alpha: f32) -> Vec<u8> {
+        let mut renderer = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(iced::Renderer::new(iced::Font::DEFAULT, 16.0.into(), Some("tiny-skia")))
+            .expect("tiny-skia renderer");
+        let viewport = Rectangle::new(Point::ORIGIN, Size::new(24.0, 24.0));
+        renderer.reset(viewport);
+        let mut element: Element<'_, crate::messages::Message> =
+            icon(Icon::Check, 24.0, Color { a: alpha, ..Color::WHITE }).into();
+        let mut tree = Tree::new(element.as_widget());
+        let node = element.as_widget_mut().layout(
+            &mut tree, &renderer, &Limits::new(Size::ZERO, viewport.size()),
+        );
+        element.as_widget().draw(
+            &tree, &mut renderer, &iced::Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            iced::advanced::Layout::new(&node), iced::mouse::Cursor::Unavailable, &viewport,
+        );
+        renderer.screenshot(Size::new(24, 24), 1.0, Color::TRANSPARENT)
+    }
+
+    #[test]
+    fn icon_opacity_zero_has_no_pixels_and_half_alpha_is_linear() {
+        let hidden = render_check(0.0);
+        let half = render_check(0.5);
+        let shown = render_check(1.0);
+        assert_eq!(hidden.len(), 24 * 24 * 4);
+        assert!(hidden.iter().all(|byte| *byte == 0), "fully transparent icon left visible RGBA bytes");
+
+        let alpha_sum = |pixels: &[u8]| pixels.chunks_exact(4).map(|rgba| rgba[3] as u32).sum::<u32>();
+        let half_alpha = alpha_sum(&half);
+        let shown_alpha = alpha_sum(&shown);
+        assert!(half_alpha > 0 && half_alpha < shown_alpha, "expected monotonic alpha, half={half_alpha}, shown={shown_alpha}");
+        let ratio = half_alpha as f32 / shown_alpha as f32;
+        assert!((ratio - 0.5).abs() < 0.015, "icon opacity was applied more than once, alpha ratio={ratio}");
+        assert!(half.chunks_exact(4).zip(shown.chunks_exact(4)).all(|(half, shown)| half[3] <= shown[3]), "a half-opacity pixel exceeded the opaque icon");
+    }
 
     #[test]
     fn all_icons_produce_valid_svg_markup() {

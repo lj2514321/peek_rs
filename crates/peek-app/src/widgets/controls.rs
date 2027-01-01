@@ -149,37 +149,37 @@ pub fn page_header<'a>(
 
 /// Label-less rest-to-lens pill toggle switch (`PeekLiquidSwitch` visual parity) for setting rows.
 pub fn liquid_toggle<'a>(
-    on: bool,
+    progress: f32,
     on_press: Message,
     p: PeekPalette,
 ) -> Element<'a, Message> {
-    let track_bg = if on { p.accent } else { p.track_bg };
+    let t = progress.clamp(0.0, 1.0);
+    let track_bg = Color { r: p.track_bg.r + (p.accent.r - p.track_bg.r) * t,
+        g: p.track_bg.g + (p.accent.g - p.track_bg.g) * t,
+        b: p.track_bg.b + (p.accent.b - p.track_bg.b) * t,
+        a: p.track_bg.a + (p.accent.a - p.track_bg.a) * t };
     let knob = container(Space::new().width(Length::Fixed(18.0)).height(Length::Fixed(18.0)))
         .style(move |_| iced::widget::container::Style {
-            background: Some(Background::Color(Color::WHITE)),
+            background: Some(Background::Color(Color { a: p.opacity, ..Color::WHITE })),
             border: Border {
                 radius: 9.0.into(),
                 color: if p.is_light {
-                    Color::from_rgba(0.18, 0.20, 0.22, 0.30)
+                    Color::from_rgba(0.18, 0.20, 0.22, 0.30 * p.opacity)
                 } else {
-                    Color::from_rgba(0.0, 0.0, 0.0, 0.18)
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.18 * p.opacity)
                 },
                 width: if p.is_light { 0.9 } else { 0.7 },
             },
             shadow: iced::Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.22 * p.opacity),
                 offset: iced::Vector::new(0.0, 1.5),
                 blur_radius: 4.0,
             },
             ..Default::default()
         });
-    let track_inner = if on {
-        row![Space::new().width(Length::Fill), knob]
-    } else {
-        row![knob, Space::new().width(Length::Fill)]
-    }
-    .align_y(Alignment::Center)
-    .padding([3, 3]);
+    let track_inner = row![Space::new().width(Length::Fixed(24.0 * t)), knob]
+        .align_y(Alignment::Center)
+        .padding([3, 3]);
 
     let track = container(track_inner)
         .width(Length::Fixed(48.0))
@@ -188,11 +188,7 @@ pub fn liquid_toggle<'a>(
             background: Some(Background::Color(track_bg)),
             border: Border {
                 radius: 12.0.into(),
-                color: if on {
-                    Color::TRANSPARENT
-                } else {
-                    p.tonal_border
-                },
+                color: Color { a: p.tonal_border.a * (1.0 - t), ..p.tonal_border },
                 width: 1.0,
             },
             ..Default::default()

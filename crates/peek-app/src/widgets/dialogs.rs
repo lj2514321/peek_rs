@@ -11,7 +11,9 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use peek_domain::{MediaItem, MediaLibraryKindFilter, MediaLibrarySort, MediaLibraryStatusFilter};
 
 use crate::icons::{icon, Icon};
-use crate::messages::Message;
+use crate::messages::{Message, SettingsMenu};
+use crate::ui_motion::SurfaceFrame;
+use crate::widgets::motion_surface::MotionSurface;
 use crate::theme::{
     input_style, pill_button_style, primary_cta_style, smoked_panel_style, PeekPalette,
     FONT_DISPLAY, FONT_MONO, RADIUS_ALERT, RADIUS_BADGE, RADIUS_CAPSULE, RADIUS_CARD, RADIUS_INPUT,
@@ -27,7 +29,9 @@ pub fn search_dropdown<'a>(
     results: &'a [MediaItem],
     loading: bool,
     p: PeekPalette,
+    frame: SurfaceFrame,
 ) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
     let mut body = column![].spacing(8);
 
     if loading {
@@ -97,9 +101,13 @@ pub fn search_dropdown<'a>(
         .padding(12)
         .style(move |_| smoked_panel_style(p, RADIUS_CARD));
 
+    let panel = MotionSurface::new(iced::widget::opaque(panel))
+        .translate(0.0, -6.0 * (1.0 - frame.progress))
+        .scale(0.985 + 0.015 * frame.progress);
+
     // The outside-click catcher starts below the top strip, so the top-bar search input stays
     // interactive (caret, selection, focus) while the dropdown is open.
-    container(
+    MotionSurface::new(container(
         mouse_area(
             container(panel)
                 .width(Length::Fill)
@@ -123,6 +131,7 @@ pub fn search_dropdown<'a>(
         bottom: 0.0,
         left: 0.0,
     })
+    ).interactive(frame.interactive).barrier_below(TOP_STRIP_HEIGHT)
     .into()
 }
 
@@ -131,7 +140,9 @@ pub fn context_menu<'a>(
     pos: [f32; 2],
     win_size: iced::Size,
     p: PeekPalette,
+    frame: SurfaceFrame,
 ) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
     let left = pos[0].min((win_size.width - 216.0).max(16.0)).max(16.0);
     let top = pos[1].min((win_size.height - 196.0).max(60.0)).max(60.0);
 
@@ -166,7 +177,11 @@ pub fn context_menu<'a>(
     .padding(6) // 6px pad + 8px row radius = 14px concentric menu radius
     .style(move |_| smoked_panel_style(p, RADIUS_MENU));
 
-    mouse_area(
+    let panel = MotionSurface::new(iced::widget::opaque(panel))
+        .translate(0.0, -6.0 * (1.0 - frame.progress))
+        .scale(0.985 + 0.015 * frame.progress);
+
+    MotionSurface::new(mouse_area(
         container(panel)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -178,6 +193,7 @@ pub fn context_menu<'a>(
             }),
     )
     .on_press(Message::CloseOverlays)
+    ).interactive(frame.interactive).barrier()
     .into()
 }
 
@@ -210,7 +226,7 @@ fn menu_row_style(
         button::Style {
             background: Some(Background::Color(if hovered {
                 if danger {
-                    Color { a: 0.14, ..p.danger }
+                    Color { a: 0.14 * p.opacity, ..p.danger }
                 } else {
                     p.tonal_surface_elevated
                 }
@@ -234,7 +250,9 @@ pub fn confirm_dialog<'a>(
     confirm_label: &'a str,
     on_confirm: Message,
     p: PeekPalette,
+    frame: SurfaceFrame,
 ) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
     let card = container(
         column![
             container(text(title).size(18).font(FONT_DISPLAY).color(p.text_primary))
@@ -282,7 +300,7 @@ pub fn confirm_dialog<'a>(
     .width(Length::Fixed(360.0))
     .style(move |_| smoked_panel_style(p, RADIUS_ALERT));
 
-    modal_scrim(card.into())
+    modal_scrim(card.into(), frame, Some(Message::CloseOverlays))
 }
 
 pub fn quick_connect_dialog<'a>(
@@ -290,7 +308,9 @@ pub fn quick_connect_dialog<'a>(
     status: &'a str,
     busy: bool,
     p: PeekPalette,
+    frame: SurfaceFrame,
 ) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
     let display_code = code.unwrap_or("------");
     let formatted = if display_code.len() == 6 {
         format!("{} {}", &display_code[..3], &display_code[3..])
@@ -366,10 +386,11 @@ pub fn quick_connect_dialog<'a>(
     .width(Length::Fixed(400.0))
     .style(move |_| smoked_panel_style(p, RADIUS_ALERT));
 
-    modal_scrim(card.into())
+    modal_scrim(card.into(), frame, Some(Message::CloseOverlays))
 }
 
-pub fn shortcuts_modal<'a>(p: PeekPalette) -> Element<'a, Message> {
+pub fn shortcuts_modal<'a>(p: PeekPalette, frame: SurfaceFrame) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
     let entries = [
         ("Ctrl + F", "打开实时全局搜索"),
         ("Ctrl + B", "切换悬浮底栏大小"),
@@ -413,13 +434,15 @@ pub fn shortcuts_modal<'a>(p: PeekPalette) -> Element<'a, Message> {
         .padding(22)
         .style(move |_| smoked_panel_style(p, RADIUS_CARD + 6.0));
 
-    modal_scrim(card.into())
+    modal_scrim(card.into(), frame, Some(Message::CloseOverlays))
 }
 
 pub fn library_sort_menu<'a>(
     current: MediaLibrarySort,
     p: PeekPalette,
+    frame: SurfaceFrame,
 ) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
     let options = [
         (MediaLibrarySort::SortName, "名称"),
         (MediaLibrarySort::DateCreatedDesc, "最新添加"),
@@ -458,7 +481,11 @@ pub fn library_sort_menu<'a>(
         .padding(6)
         .style(move |_| smoked_panel_style(p, RADIUS_MENU));
 
-    mouse_area(
+    let panel = MotionSurface::new(iced::widget::opaque(panel))
+        .translate(0.0, -6.0 * (1.0 - frame.progress))
+        .scale(0.985 + 0.015 * frame.progress);
+
+    MotionSurface::new(mouse_area(
         container(panel)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -470,6 +497,7 @@ pub fn library_sort_menu<'a>(
             }),
     )
     .on_press(Message::CloseOverlays)
+    ).interactive(frame.interactive).barrier()
     .into()
 }
 
@@ -481,7 +509,9 @@ pub fn library_filter_dialog<'a>(
     year: &'a str,
     year_error: Option<&'a str>,
     p: PeekPalette,
+    frame: SurfaceFrame,
 ) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
     let kind_row = row![
         chip_btn("全部", kind == MediaLibraryKindFilter::All, Message::LibraryFilterDraftKind(MediaLibraryKindFilter::All), p),
         chip_btn("电影", kind == MediaLibraryKindFilter::Movie, Message::LibraryFilterDraftKind(MediaLibraryKindFilter::Movie), p),
@@ -571,7 +601,7 @@ pub fn library_filter_dialog<'a>(
     .width(Length::Fixed(520.0))
     .style(move |_| smoked_panel_style(p, RADIUS_CARD + 8.0));
 
-    modal_scrim(card.into())
+    modal_scrim(card.into(), frame, Some(Message::CloseOverlays))
 }
 
 fn chip_btn<'a>(label: &'a str, selected: bool, msg: Message, p: PeekPalette) -> Element<'a, Message> {
@@ -582,27 +612,62 @@ fn chip_btn<'a>(label: &'a str, selected: bool, msg: Message, p: PeekPalette) ->
         .into()
 }
 
-fn modal_scrim<'a>(card: Element<'a, Message>) -> Element<'a, Message> {
-    mouse_area(
-        container(card)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(|_| iced::widget::container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.08, 0.09, 0.11, 0.42))),
-                ..Default::default()
-            }),
-    )
-    .on_press(Message::CloseOverlays)
-    .into()
+fn modal_scrim<'a>(card: Element<'a, Message>, frame: SurfaceFrame, close: Option<Message>) -> Element<'a, Message> {
+    let card = MotionSurface::new(iced::widget::opaque(card))
+        .translate(0.0, 12.0 * (1.0 - frame.progress))
+        .scale(0.98 + 0.02 * frame.progress);
+    let scrim = container(card)
+        .width(Length::Fill).height(Length::Fill)
+        .align_x(Alignment::Center).align_y(Alignment::Center)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.08, 0.09, 0.11, 0.42 * frame.progress))),
+            ..Default::default()
+        });
+    let surface: Element<'a, Message> = if let Some(close) = close {
+        mouse_area(scrim).on_press(close).into()
+    } else { scrim.into() };
+    MotionSurface::new(surface).interactive(frame.interactive).barrier().into()
+}
+
+pub fn settings_menu<'a>(kind: SettingsMenu, anchor: iced::Rectangle, highlighted: usize,
+    settings: &peek_domain::PlaybackSettings, window: iced::Size, p: PeekPalette,
+    frame: SurfaceFrame) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
+    let selected = kind.selected(settings);
+    let options = kind.options();
+    let height = options.len() as f32 * 36.0 + 12.0;
+    let width = anchor.width.max(180.0).min(window.width - 32.0);
+    let top = if anchor.y + anchor.height + 6.0 + height <= window.height - 16.0 {
+        anchor.y + anchor.height + 6.0
+    } else { (anchor.y - height - 6.0).max(16.0) };
+    let left = anchor.x.clamp(16.0, (window.width - width - 16.0).max(16.0));
+    let mut rows = column![].spacing(2);
+    for (i, (label, message)) in options.into_iter().enumerate() {
+        rows = rows.push(button(row![
+            icon(if i == selected { Icon::Check } else { Icon::ChevronRight }, 13.0,
+                if i == selected { p.accent_light } else { Color::TRANSPARENT }),
+            text(label).size(12.5).color(p.text_primary),
+        ].spacing(9).align_y(Alignment::Center))
+            .on_press(message).width(Length::Fill).padding([8, 10])
+            .style(pill_button_style(p, i == highlighted, RADIUS_BADGE)));
+    }
+    let panel = container(rows).width(width).padding(6)
+        .style(move |_| smoked_panel_style(p, RADIUS_MENU));
+    let panel = MotionSurface::new(iced::widget::opaque(panel))
+        .translate(0.0, -5.0 * (1.0 - frame.progress));
+    let surface = mouse_area(container(panel).width(Length::Fill).height(Length::Fill)
+        .padding(Padding { top, left, right: 0.0, bottom: 0.0 }))
+        .on_press(Message::CloseOverlays);
+    MotionSurface::new(surface).interactive(frame.interactive).barrier().menu_keys().into()
 }
 
 pub fn update_dialog<'a>(
     u: &'a crate::updater::UpdateState,
     _settings: &'a peek_domain::PlaybackSettings,
     p: PeekPalette,
+    frame: SurfaceFrame,
 ) -> Element<'a, Message> {
+    let p = p.faded(frame.progress);
     use crate::updater::{format_bytes_mb, UpdateStatus, APP_VERSION, RELEASES_PAGE_URL};
 
     let mut body = column![].spacing(14);
@@ -617,7 +682,7 @@ pub fn update_dialog<'a>(
             .style(move |_| iced::widget::container::Style {
                 background: Some(Background::Color(p.accent_soft)),
                 border: Border {
-                    color: Color { a: 0.35, ..p.accent },
+                    color: Color { a: 0.35 * p.opacity, ..p.accent },
                     width: 1.0,
                     radius: 8.0.into(),
                 },
@@ -842,20 +907,5 @@ pub fn update_dialog<'a>(
             .style(move |_| smoked_panel_style(p, RADIUS_CARD + 8.0)),
     );
 
-    let scrim = container(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(|_| iced::widget::container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.08, 0.09, 0.11, 0.42))),
-            ..Default::default()
-        });
-    if can_close {
-        mouse_area(scrim)
-            .on_press(Message::UpdateCloseModal)
-            .into()
-    } else {
-        scrim.into()
-    }
+    modal_scrim(card.into(), frame, can_close.then_some(Message::UpdateCloseModal))
 }
