@@ -2020,6 +2020,7 @@ pub struct VideoSurfacePipeline {
     gpu_cache: Option<CachedGpuTextures>,
     sw_size: (u32, u32),
     sw_seq: u64,
+    sw_generation: u64,
     sw_tex: Option<wgpu::Texture>,
     sw_bg: Option<wgpu::BindGroup>,
     last_mode_sw: bool,
@@ -2129,6 +2130,7 @@ impl shader::Pipeline for VideoSurfacePipeline {
             gpu_cache: None,
             sw_size: (0, 0),
             sw_seq: 0,
+            sw_generation: 0,
             sw_tex: None,
             sw_bg: None,
             last_mode_sw: false,
@@ -2220,6 +2222,16 @@ impl shader::Primitive for VideoSurfacePrimitive {
         pipeline.active_bg = false;
 
         let mut has_frame = self.frame_seq > 0 && self.width > 0 && self.height > 0;
+        if !has_frame || self.is_sw_mode {
+            pipeline.gpu_cache = None;
+        }
+        if !has_frame || !self.is_sw_mode {
+            pipeline.sw_bg = None;
+            pipeline.sw_tex = None;
+            pipeline.sw_size = (0, 0);
+            pipeline.sw_seq = 0;
+            pipeline.sw_generation = 0;
+        }
         if !self.is_sw_mode && has_frame {
             let rebuild = match &pipeline.gpu_cache {
                 Some(c) => {
@@ -2333,7 +2345,7 @@ impl shader::Primitive for VideoSurfacePrimitive {
                         pipeline.sw_bg = Some(bg);
                         pipeline.sw_seq = 0;
                     }
-                    if pipeline.sw_seq != self.frame_seq {
+                    if pipeline.sw_generation != self.generation || pipeline.sw_seq != self.frame_seq {
                         if let Some(tex) = &pipeline.sw_tex {
                             queue.write_texture(
                                 wgpu::TexelCopyTextureInfo {
@@ -2356,6 +2368,7 @@ impl shader::Primitive for VideoSurfacePrimitive {
                             );
                         }
                         pipeline.sw_seq = self.frame_seq;
+                        pipeline.sw_generation = self.generation;
                     }
                     pipeline.active_bg = pipeline.sw_bg.is_some();
                 } else {
@@ -2413,6 +2426,9 @@ impl shader::Primitive for VideoSurfacePrimitive {
         true
     }
 }
+
+#[cfg(test)]
+mod video_surface_tests;
 
 #[cfg(test)]
 mod tests {

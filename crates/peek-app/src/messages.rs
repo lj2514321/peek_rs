@@ -176,7 +176,10 @@ pub enum Message {
     DetailSearchTag(String),
     EpisodesLoaded(Result<Vec<MediaItem>, String>),
     TriggerPlayPlaceholder(MediaItem),
-    PlaybackPlanReady(Result<(MediaItem, peek_domain::PlaybackPlan), String>),
+    PlaybackPlanReady {
+        request_id: u64,
+        result: Result<(MediaItem, peek_domain::PlaybackPlan), String>,
+    },
     PlayerRetry,
     PlayerTogglePause,
     PlayerSeekDelta(f64),

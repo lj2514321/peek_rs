@@ -212,6 +212,8 @@ struct PeekApp {
 
     // In-app zero-copy Render API playback (`vo=libmpv` -> `wgpu::Texture` + SMTC + WASAPI)
     mpv_session: Option<MpvRenderSession>,
+    /// Invalidates playback plans that finish after closing or replacing the player.
+    player_request_id: u64,
     mpv_available: bool,
     active_plan: Option<PlaybackPlan>,
     active_item: Option<MediaItem>,
@@ -437,6 +439,7 @@ impl PeekApp {
             local_error: None,
             local_strm_preview: None,
             mpv_session: None,
+            player_request_id: 0,
             mpv_available,
             active_plan: None,
             active_item: None,
@@ -619,9 +622,7 @@ impl PeekApp {
                 return window::oldest().and_then(window::toggle_maximize);
             }
             Message::WindowClose => {
-                if let Some(sess) = &self.mpv_session {
-                    let _ = sess.stop_and_clear();
-                }
+                self.release_player_session();
                 return iced::exit();
             }
             Message::WindowRawId(raw) => {
@@ -653,6 +654,11 @@ impl PeekApp {
             }
 
             Message::SwitchTab(tab) => {
+                if matches!(self.page, Page::Player) {
+                    let stopped = self.update(Message::PlayerStop);
+                    let navigate = self.update(Message::SwitchTab(tab));
+                    return Task::batch([stopped, navigate]);
+                }
                 if matches!(self.page, Page::Tab(cur) if cur == tab) {
                     return Task::none();
                 }
@@ -878,6 +884,9 @@ impl PeekApp {
                 }
             }
             Message::GoBack => {
+                if matches!(self.page, Page::Player) {
+                    return self.update(Message::PlayerStop);
+                }
                 let target_page = self.history_stack.pop().unwrap_or(Page::Tab(Tab::Home));
                 let restore_y = self.scroll_stack.pop().unwrap_or(0.0);
                 self.current_scroll_y = restore_y;
@@ -1418,94 +1427,99 @@ impl PeekApp {
                 };
                 return self.start_playback_task(item, None, src);
             }
-            Message::PlaybackPlanReady(res) => match res {
-                Ok((item, plan)) => {
-                    // Immediately enter immersive Page::Player and hide floating dock.
-                    if !matches!(self.page, Page::Player) {
-                        self.push_page(Page::Player);
-                    }
-                    self.active_item = Some(item.clone());
-                    self.active_title = Some(item.name.clone());
-                    self.player_paused = false;
-                    self.player_pos_ms = plan.start_position_ms;
-                    self.player_dur_ms = item.run_time_ms.unwrap_or(0);
-                    self.player_seek_preview_ms = None;
-                    self.player_hover_ms = None;
-                    self.player_popover = PlayerPopover::None;
-                    self.player_error = None;
-                    self.player_chapters = item.chapters.clone();
-                    self.player_buffered_ms = plan.start_position_ms;
-                    self.player_method = Some(plan.method);
-                    self.player_loading_stage = Some("正在初始化播放器…".into());
-                    let buffer_started = Instant::now();
-                    self.wake_player_hud();
+            Message::PlaybackPlanReady { request_id, result } => {
+                if request_id != self.player_request_id || !matches!(self.page, Page::Player) {
+                    return Task::none();
+                }
+                match result {
+                    Ok((item, plan)) => {
+                        // Immediately enter immersive Page::Player and hide floating dock.
+                        if !matches!(self.page, Page::Player) {
+                            self.push_page(Page::Player);
+                        }
+                        self.active_item = Some(item.clone());
+                        self.active_title = Some(item.name.clone());
+                        self.player_paused = false;
+                        self.player_pos_ms = plan.start_position_ms;
+                        self.player_dur_ms = item.run_time_ms.unwrap_or(0);
+                        self.player_seek_preview_ms = None;
+                        self.player_hover_ms = None;
+                        self.player_popover = PlayerPopover::None;
+                        self.player_error = None;
+                        self.player_chapters = item.chapters.clone();
+                        self.player_buffered_ms = plan.start_position_ms;
+                        self.player_method = Some(plan.method);
+                        self.player_loading_stage = Some("正在初始化播放器…".into());
+                        let buffer_started = Instant::now();
+                        self.wake_player_hud();
 
-                    if self.mpv_session.is_none() {
-                        match MpvRenderSession::new(None) {
-                            Ok(sess) => {
-                                println!(
-                                    "{{\"event\":\"mpv_render_session_ready\",\"mode\":\"{}\",\"fallback_reason\":{:?}}}",
-                                    sess.transport_mode().label(),
-                                    sess.fallback_reason()
-                                );
-                                self.video_frame = sess.mailbox().snapshot();
-                                self.mpv_session = Some(sess);
+                        if self.mpv_session.is_none() {
+                            match MpvRenderSession::new(None) {
+                                Ok(sess) => {
+                                    println!(
+                                        "{{\"event\":\"mpv_render_session_ready\",\"mode\":\"{}\",\"fallback_reason\":{:?}}}",
+                                        sess.transport_mode().label(),
+                                        sess.fallback_reason()
+                                    );
+                                    self.video_frame = sess.mailbox().snapshot();
+                                    self.mpv_session = Some(sess);
+                                }
+                                Err(e) => {
+                                    self.player_loading_stage = None;
+                                    self.player_error = Some(format!("libmpv Render API 初始化失败：{e}"));
+                                    return Task::none();
+                                }
                             }
-                            Err(e) => {
-                                self.player_loading_stage = None;
-                                self.player_error = Some(format!("libmpv Render API 初始化失败：{e}"));
-                                return Task::none();
+                        }
+
+                        let open_res = match self.mpv_session.as_ref() {
+                            Some(sess) => {
+                                let _ = sess.set_volume(if self.player_muted { 0.0 } else { self.player_volume });
+                                let _ = sess.set_speed(self.player_speed);
+                                sess.open_plan(&plan).map_err(|e| e.to_string())
+                            }
+                            None => Err("无法初始化 MpvRenderSession".into()),
+                        };
+                        if let Err(e) = open_res {
+                            self.player_loading_stage = None;
+                            self.player_error = Some(format!("播放启动失败：{e}"));
+                            return Task::none();
+                        }
+                        self.player_loading_stage = Some("正在缓冲画面…".into());
+                        self.player_buffer_started = Some(buffer_started);
+                        self.audio_session = ProcessAudioSession::try_bind_current_process();
+                        self.last_progress_report = Instant::now();
+                        let plan_clone = plan.clone();
+                        self.active_plan = Some(plan);
+                        self.update_smtc();
+                        if plan_clone.is_remote {
+                            if let Some(sess) = self.session.clone() {
+                                let client = self.client.clone();
+                                return Task::future(async move {
+                                    let _ = client
+                                        .report_playback(
+                                            &sess,
+                                            "Sessions/Playing",
+                                            &plan_clone,
+                                            plan_clone.start_position_ms,
+                                            false,
+                                        )
+                                        .await;
+                                })
+                                .discard();
                             }
                         }
                     }
-
-                    let open_res = match self.mpv_session.as_ref() {
-                        Some(sess) => {
-                            let _ = sess.set_volume(if self.player_muted { 0.0 } else { self.player_volume });
-                            let _ = sess.set_speed(self.player_speed);
-                            sess.open_plan(&plan).map_err(|e| e.to_string())
+                    Err(e) => {
+                        if !matches!(self.page, Page::Player) {
+                            self.push_page(Page::Player);
                         }
-                        None => Err("无法初始化 MpvRenderSession".into()),
-                    };
-                    if let Err(e) = open_res {
                         self.player_loading_stage = None;
-                        self.player_error = Some(format!("播放启动失败：{e}"));
-                        return Task::none();
-                    }
-                    self.player_loading_stage = Some("正在缓冲画面…".into());
-                    self.player_buffer_started = Some(buffer_started);
-                    self.audio_session = ProcessAudioSession::try_bind_current_process();
-                    self.last_progress_report = Instant::now();
-                    let plan_clone = plan.clone();
-                    self.active_plan = Some(plan);
-                    self.update_smtc();
-                    if plan_clone.is_remote {
-                        if let Some(sess) = self.session.clone() {
-                            let client = self.client.clone();
-                            return Task::future(async move {
-                                let _ = client
-                                    .report_playback(
-                                        &sess,
-                                        "Sessions/Playing",
-                                        &plan_clone,
-                                        plan_clone.start_position_ms,
-                                        false,
-                                    )
-                                    .await;
-                            })
-                            .discard();
-                        }
+                        self.player_error = Some(format!("播放计划失败：{e}"));
+                        self.wake_player_hud();
                     }
                 }
-                Err(e) => {
-                    if !matches!(self.page, Page::Player) {
-                        self.push_page(Page::Player);
-                    }
-                    self.player_loading_stage = None;
-                    self.player_error = Some(format!("播放计划失败：{e}"));
-                    self.wake_player_hud();
-                }
-            },
+            }
             Message::PlayerRetry => {
                 if let Some(item) = self.active_item.clone() {
                     self.player_error = None;
@@ -1693,7 +1707,7 @@ impl PeekApp {
                         || snap.generation != self.video_frame.generation
                     {
                         self.video_frame = snap;
-                        if self.video_frame.frame_seq > 0 {
+                        if self.video_frame.has_video_frame {
                             self.player_loading_stage = None;
                             if let Some(started) = self.player_buffer_started.take() {
                                 peek_mpv::append_diagnostic_log(
@@ -1723,6 +1737,9 @@ impl PeekApp {
                 self.player_hud.tick(now);
             }
             Message::PlayerTick => {
+                if !matches!(self.page, Page::Player) || self.active_plan.is_none() {
+                    return Task::none();
+                }
                 if let Some(sess) = &self.mpv_session {
                     self.player_pos_ms = sess.position_ms();
                     let dur = sess.duration_ms();
@@ -1758,10 +1775,8 @@ impl PeekApp {
                 }
             }
             Message::PlayerStop => {
-                if let Some(sess) = &self.mpv_session {
-                    let _ = sess.stop_and_clear();
-                    self.video_frame = sess.mailbox().snapshot();
-                }
+                let stop_task = self.report_progress_if_remote(true);
+                self.release_player_session();
                 let exit_fs = if self.player_fullscreen {
                     self.player_fullscreen = false;
                     self.sync_window_frame();
@@ -1769,27 +1784,6 @@ impl PeekApp {
                 } else {
                     Task::none()
                 };
-                let stop_task = self.report_progress_if_remote(true);
-                self.active_plan = None;
-                self.active_item = None;
-                self.active_title = None;
-                self.player_show_diag = false;
-                self.player_diag_text.clear();
-                self.player_tracks.clear();
-                self.player_chapters.clear();
-                self.player_buffered_ms = 0;
-                self.player_method = None;
-                self.player_hover_ms = None;
-                self.player_topbar_last_press = None;
-                self.player_topbar_suppress_drag = false;
-                self.player_popover = PlayerPopover::None;
-                self.player_loading_stage = None;
-                self.player_buffer_started = None;
-                self.player_error = None;
-                self.player_seek_preview_ms = None;
-                if let Some(smtc) = &self.smtc {
-                    smtc.clear();
-                }
                 if matches!(self.page, Page::Player) {
                     self.page = self.history_stack.pop().unwrap_or(Page::Tab(Tab::Home));
                 }
@@ -2815,6 +2809,39 @@ impl PeekApp {
         )
     }
 
+    fn release_player_session(&mut self) {
+        self.player_request_id = self.player_request_id.wrapping_add(1);
+        // The render thread clears asynchronously. Never retain its last snapshot in the UI.
+        self.video_frame = FrameSnapshot::default();
+        self.audio_session = None;
+        // Drop joins the render thread, frees its render context/textures and destroys libmpv.
+        self.mpv_session = None;
+        self.active_plan = None;
+        self.active_item = None;
+        self.active_title = None;
+        self.player_paused = false;
+        self.player_pos_ms = 0;
+        self.player_dur_ms = 0;
+        self.player_buffered_ms = 0;
+        self.player_show_diag = false;
+        self.player_diag_text.clear();
+        self.player_tracks.clear();
+        self.player_chapters.clear();
+        self.player_method = None;
+        self.player_last_click = None;
+        self.player_hover_ms = None;
+        self.player_topbar_last_press = None;
+        self.player_topbar_suppress_drag = false;
+        self.player_popover = PlayerPopover::None;
+        self.player_loading_stage = None;
+        self.player_buffer_started = None;
+        self.player_error = None;
+        self.player_seek_preview_ms = None;
+        if let Some(smtc) = &self.smtc {
+            smtc.clear();
+        }
+    }
+
     fn start_playback_task(
         &mut self,
         item: MediaItem,
@@ -2825,7 +2852,13 @@ impl PeekApp {
             self.toast = Toast::Error("未找到 libmpv-2.dll，请将其放在可执行文件同目录".into());
             return Task::none();
         }
-        self.player_buffer_started = None;
+        if !item.is_local() && self.session.is_none() {
+            self.toast = Toast::Error("请先登录服务器".into());
+            return Task::none();
+        }
+        let stopped = self.report_progress_if_remote(true);
+        self.release_player_session();
+        let request_id = self.player_request_id;
         if item.is_local() {
             if !matches!(self.page, Page::Player) {
                 self.push_page(Page::Player);
@@ -2857,30 +2890,33 @@ impl PeekApp {
             let hwdec = self.settings.hardware_decoding_mode;
             let start_pos = start_ms_override.unwrap_or(0);
             let item_clone = item.clone();
-            return Task::perform(
-                async move {
-                    let stream_url = url_res?;
-                    Ok((
-                        item_clone.clone(),
-                        PlaybackPlan {
-                            item_id: item_clone.id,
-                            media_source_id: None,
-                            play_session_id: None,
-                            method: if is_strm {
-                                PlaybackMethod::LocalStrm
-                            } else {
-                                PlaybackMethod::LocalFile
+            return Task::batch([
+                stopped,
+                Task::perform(
+                    async move {
+                        let stream_url = url_res?;
+                        Ok((
+                            item_clone.clone(),
+                            PlaybackPlan {
+                                item_id: item_clone.id,
+                                media_source_id: None,
+                                play_session_id: None,
+                                method: if is_strm {
+                                    PlaybackMethod::LocalStrm
+                                } else {
+                                    PlaybackMethod::LocalFile
+                                },
+                                stream_url,
+                                http_headers: Vec::new(),
+                                start_position_ms: start_pos,
+                                hwdec,
+                                is_remote: false,
                             },
-                            stream_url,
-                            http_headers: Vec::new(),
-                            start_position_ms: start_pos,
-                            hwdec,
-                            is_remote: false,
-                        },
-                    ))
-                },
-                Message::PlaybackPlanReady,
-            );
+                        ))
+                    },
+                    move |result| Message::PlaybackPlanReady { request_id, result },
+                ),
+            ]);
         }
 
         let Some(sess) = self.session.clone() else {
@@ -2900,29 +2936,35 @@ impl PeekApp {
         let client = self.client.clone();
         let settings = self.settings.clone();
         let start_ms = start_ms_override.unwrap_or(item.resume_position_ms);
-        return Task::perform(
-            async move {
-                let started = Instant::now();
-                let result = client
-                    .resolve_playback_plan_for_item(
-                        &sess,
-                        &item,
-                        media_source_id.as_deref(),
-                        start_ms,
-                        &settings,
-                    )
-                    .await;
-                peek_mpv::append_diagnostic_log(
-                    &format!("playback_info elapsed_ms={} ok={}", started.elapsed().as_millis(), result.is_ok()),
-                    &[],
-                );
-                let plan = result.map_err(|e| e.to_string())?;
-                Ok((item, plan))
-            },
-            Message::PlaybackPlanReady,
-        );
+        return Task::batch([
+            stopped,
+            Task::perform(
+                async move {
+                    let started = Instant::now();
+                    let result = client
+                        .resolve_playback_plan_for_item(
+                            &sess,
+                            &item,
+                            media_source_id.as_deref(),
+                            start_ms,
+                            &settings,
+                        )
+                        .await;
+                    peek_mpv::append_diagnostic_log(
+                        &format!(
+                            "playback_info elapsed_ms={} ok={}",
+                            started.elapsed().as_millis(),
+                            result.is_ok()
+                        ),
+                        &[],
+                    );
+                    let plan = result.map_err(|e| e.to_string())?;
+                    Ok((item, plan))
+                },
+                move |result| Message::PlaybackPlanReady { request_id, result },
+            ),
+        ]);
     }
-
     fn queue_url_image(&mut self, url: &url::Url, max_w: u32) -> Option<Task<Message>> {
         let key = cache_key_for_url(url);
         if !self.image_cache.begin_fetch(&key) {

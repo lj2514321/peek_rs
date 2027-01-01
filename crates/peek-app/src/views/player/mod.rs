@@ -40,7 +40,7 @@ pub fn build_immersive_player_page<'a>(s: &ViewState<'a>) -> Element<'a, Message
         width: snap.width,
         height: snap.height,
         generation: snap.generation,
-        frame_seq: snap.frame_seq,
+        frame_seq: if snap.has_video_frame { snap.frame_seq } else { 0 },
         nt_handles: snap.nt_handles,
         front_idx: snap.front_idx,
         sw_rgba: snap.sw_rgba.clone(),

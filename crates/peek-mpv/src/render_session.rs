@@ -11,7 +11,7 @@
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::Path;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -48,6 +48,13 @@ use crate::{MpvError, MpvRuntime, TrackInfo};
 const DEFAULT_W: u32 = 1280;
 const DEFAULT_H: u32 = 720;
 const MAX_DIM: u32 = 3840;
+
+// Shared-handle values and frame numbers can repeat after destroying a session.
+static NEXT_FRAME_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_frame_generation() -> u64 {
+    NEXT_FRAME_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
 
 const WGL_ACCESS_READ_WRITE_NV: u32 = 0x0001;
 const GL_FRAMEBUFFER: u32 = 0x8D40;
@@ -86,6 +93,8 @@ pub struct FrameSnapshot {
     pub height: u32,
     pub generation: u64,
     pub frame_seq: u64,
+    /// True only after a decoded video frame or explicit offline test pattern was rendered.
+    pub has_video_frame: bool,
     /// Double-buffered D3D11 shared NT handles (valid when `mode == GpuInteropD3d11`).
     pub nt_handles: [isize; 2],
     /// Index (`0` or `1`) of the most recently completed GPU buffer.
@@ -104,6 +113,7 @@ impl Default for FrameSnapshot {
             height: 0,
             generation: 0,
             frame_seq: 0,
+            has_video_frame: false,
             nt_handles: [0, 0],
             front_idx: 0,
             sw_rgba: None,
@@ -646,6 +656,7 @@ impl Drop for MpvRenderSession {
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
+        self.mailbox.update(|frame| *frame = FrameSnapshot::default());
         // `self.runtime` drops AFTER `mpv_render_context_free` finishes on the render thread.
     }
 }
@@ -698,7 +709,7 @@ fn render_thread_main(
                     Arc::as_ptr(&wake) as *mut c_void,
                 );
             }
-            let mut generation = 1u64;
+            let mut generation = next_frame_generation();
             let mut frame_seq = 0u64;
             let mut front_idx = 0usize;
             mailbox.update(|s| {
@@ -759,6 +770,7 @@ fn render_thread_main(
                         mailbox.update(|s| {
                             s.front_idx = front_idx;
                             s.frame_seq = frame_seq;
+                            s.has_video_frame = false;
                         });
                     }
                     continue;
@@ -775,16 +787,19 @@ fn render_thread_main(
                         mailbox.update(|s| {
                             s.front_idx = front_idx;
                             s.frame_seq = frame_seq;
+                            s.has_video_frame = true;
                         });
                     }
                     continue;
                 }
 
                 // Dynamically match video native dimensions when available.
-                if let (Some(vw), Some(vh)) = (
+                let video_size = (
                     runtime.get_property_i64("video-params/w"),
                     runtime.get_property_i64("video-params/h"),
-                ) {
+                );
+                let has_video = matches!(video_size, (Some(w), Some(h)) if w > 0 && h > 0);
+                if let (Some(vw), Some(vh)) = video_size {
                     let target_w = (vw.max(16) as u32).min(MAX_DIM);
                     let target_h = (vh.max(16) as u32).min(MAX_DIM);
                     if let Some(cur) = &cur_surface {
@@ -795,7 +810,7 @@ fn render_thread_main(
                                 if let Some(old) = cur_surface.replace(next_surf) {
                                     old.destroy(gl_dev, &procs);
                                 }
-                                generation += 1;
+                                generation = next_frame_generation();
                                 front_idx = 0;
                                 let sref = cur_surface.as_ref().unwrap();
                                 mailbox.update(|s| {
@@ -807,6 +822,7 @@ fn render_thread_main(
                                         sref.nt_handles[1].0 as isize,
                                     ];
                                     s.front_idx = front_idx;
+                                    s.has_video_frame = false;
                                 });
                             }
                         }
@@ -817,6 +833,7 @@ fn render_thread_main(
                 if (flags & MPV_RENDER_UPDATE_FRAME) != 0 {
                     if let Some(surf) = &cur_surface {
                         let back = 1 - front_idx;
+                        let rendered;
                         unsafe {
                             let mut h = surf.obj_handle;
                             (procs.dx_lock)(gl_dev, 1, &mut h);
@@ -841,7 +858,7 @@ fn render_thread_main(
                                     data: ptr::null_mut(),
                                 },
                             ];
-                            let _ = rc_render(rctx, params.as_ptr());
+                            rendered = rc_render(rctx, params.as_ptr()) >= 0;
                             glFinish();
                             (procs.dx_unlock)(gl_dev, 1, &mut h);
                             copy_local_to_shared(&d3d_ctx, surf, back);
@@ -851,6 +868,7 @@ fn render_thread_main(
                         mailbox.update(|s| {
                             s.front_idx = front_idx;
                             s.frame_seq = frame_seq;
+                            s.has_video_frame = rendered && has_video;
                         });
                     }
                 }
@@ -1041,7 +1059,7 @@ fn run_sw_fallback(
     let mut w = DEFAULT_W;
     let mut h = DEFAULT_H;
     let mut frame_seq = 0u64;
-    let mut generation = 1u64;
+    let mut generation = next_frame_generation();
     mailbox.update(|s| {
         s.mode = TransportMode::SoftwareUpload;
         s.width = w;
@@ -1080,6 +1098,7 @@ fn run_sw_fallback(
             mailbox.update(|s| {
                 s.sw_rgba = None;
                 s.frame_seq = frame_seq;
+                s.has_video_frame = false;
             });
             continue;
         }
@@ -1099,19 +1118,22 @@ fn run_sw_fallback(
             mailbox.update(|s| {
                 s.sw_rgba = Some(Arc::new(buf));
                 s.frame_seq = frame_seq;
+                s.has_video_frame = true;
             });
             continue;
         }
-        if let (Some(vw), Some(vh)) = (
+        let video_size = (
             runtime.get_property_i64("video-params/w"),
             runtime.get_property_i64("video-params/h"),
-        ) {
+        );
+        let has_video = matches!(video_size, (Some(w), Some(h)) if w > 0 && h > 0);
+        if let (Some(vw), Some(vh)) = video_size {
             let nw = (vw.max(16) as u32).min(1920);
             let nh = (vh.max(16) as u32).min(1080);
             if nw != w || nh != h {
                 w = nw;
                 h = nh;
-                generation += 1;
+                generation = next_frame_generation();
             }
         }
         let flags = unsafe { rc_update(rctx) };
@@ -1142,7 +1164,7 @@ fn run_sw_fallback(
                     data: ptr::null_mut(),
                 },
             ];
-            let _ = unsafe { rc_render(rctx, params.as_ptr()) };
+            let rendered = unsafe { rc_render(rctx, params.as_ptr()) } >= 0;
             for px in buf.chunks_exact_mut(4) {
                 px[3] = 255;
             }
@@ -1153,6 +1175,7 @@ fn run_sw_fallback(
                 s.generation = generation;
                 s.sw_rgba = Some(Arc::new(buf));
                 s.frame_seq = frame_seq;
+                s.has_video_frame = rendered && has_video;
             });
         }
     }
@@ -1185,6 +1208,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(80));
         let snap1 = session.mailbox().snapshot();
         assert!(snap1.frame_seq > snap0.frame_seq, "test pattern frame must bump seq");
+        assert!(snap1.has_video_frame);
         println!(
             "render_session_ok mode={} res={}x{} handles=[{},{}] seq={}->{}",
             snap1.mode.label(),
@@ -1195,5 +1219,13 @@ mod tests {
             snap0.frame_seq,
             snap1.frame_seq
         );
+        session.stop_and_clear().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while session.mailbox().snapshot().has_video_frame && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let cleared = session.mailbox().snapshot();
+        assert!(!cleared.has_video_frame, "a clear must not count as a video frame");
+        assert!(cleared.frame_seq > snap1.frame_seq);
     }
 }
