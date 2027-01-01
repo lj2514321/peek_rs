@@ -1,0 +1,202 @@
+name: Windows Build and Release
+
+run-name: PEeK Windows - ${{ github.event.inputs.release_tag || github.ref_name }}
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (e.g. v0.1.0) to publish a GitHub Release'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  LIBMPV_URL: https://github.com/media-kit/libmpv-win32-video-build/releases/download/2023-09-24/mpv-dev-x86_64-20230924-git-652a1dd.7z
+
+jobs:
+  build-and-release:
+    name: Build Portable ZIP & Setup EXE
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version and release flags
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+            $publish = 'true'
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+            $publish = 'true'
+          } else {
+            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+            $tag = "dev-$shortSha"
+            $publish = 'false'
+          }
+
+          $version = if ($tag -match '^v(?<ver>\d+\.\d+\.\d+(?:\.\d+)?)$') {
+            $Matches.ver
+          } else {
+            '0.1.0'
+          }
+
+          "TAG_NAME=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "PUBLISH_RELEASE=$publish" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved TAG_NAME=$tag APP_VERSION=$version PUBLISH_RELEASE=$publish"
+
+      - name: Run headless-safe workspace tests
+        run: cargo test --workspace --no-fail-fast -- --skip render_session_inits_gpu_interop_and_draws_test_pattern --skip headless_libmpv_lifecycle_and_properties
+
+      - name: Build release binary (with embedded PE icon & VersionInfo)
+        run: cargo build --release -p peek-app
+
+      - name: Download pinned libmpv-2.dll
+        id: mpv
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'mpv-dev.7z'
+          $extractDir = Join-Path $env:RUNNER_TEMP 'mpv-extract'
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+
+          $ok = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Write-Host "Downloading libmpv archive (attempt $attempt/3)..."
+              Invoke-WebRequest -Uri $env:LIBMPV_URL -OutFile $archive -TimeoutSec 120
+              if ((Get-Item $archive).Length -gt 1MB) {
+                $ok = $true
+                break
+              }
+            } catch {
+              Write-Warning "Download attempt $attempt failed: $($_.Exception.Message)"
+              Start-Sleep -Seconds (3 * $attempt)
+            }
+          }
+          if (-not $ok) { throw "Failed to download libmpv archive from $env:LIBMPV_URL" }
+
+          & 7z x -y "-o$extractDir" $archive
+          if ($LASTEXITCODE -ne 0) { throw "7z extraction failed with exit code $LASTEXITCODE" }
+
+          $dll = Get-ChildItem -Path $extractDir -Filter 'libmpv-2.dll' -Recurse | Select-Object -First 1
+          if (-not $dll) { throw "libmpv-2.dll not found inside extracted archive" }
+          $sizeMb = [math]::Round($dll.Length / 1MB, 2)
+          Write-Host "Found libmpv-2.dll: $($dll.FullName) ($sizeMb MB)"
+          if ($dll.Length -lt 10MB) { throw "libmpv-2.dll unexpectedly small: $sizeMb MB" }
+
+          "LIBMPV_DLL=$($dll.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Stage Windows x64 bundle
+        shell: pwsh
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'PEeK-x64'
+          & pwsh -File scripts/package_windows.ps1 `
+            -OutDir $stageDir `
+            -LibMpvPath "${{ steps.mpv.outputs.LIBMPV_DLL }}" `
+            -SkipBuild `
+            -RequireLibMpv
+
+      - name: Package Portable ZIP and Inno Setup Installer EXE
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.TAG_NAME }}
+          APP_VERSION: ${{ steps.meta.outputs.APP_VERSION }}
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'PEeK-x64'
+          $assetsDir = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
+          New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+
+          $zipPath = Join-Path $assetsDir "PEeK-$($env:TAG_NAME)-windows-x64-portable.zip"
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          Write-Host "Portable ZIP created: $zipPath ($([math]::Round((Get-Item $zipPath).Length / 1MB, 2)) MB)"
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            foreach ($cand in @('C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe')) {
+              if (Test-Path $cand) { $iscc = $cand; break }
+            }
+          }
+          if (-not $iscc) {
+            Write-Host "Inno Setup not found, installing via choco..."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+
+          $setupBase = "PEeK-$($env:TAG_NAME)-windows-x64-setup"
+          $issPath = Join-Path $env:GITHUB_WORKSPACE 'scripts\peek_installer.iss'
+          $iconPath = Join-Path $env:GITHUB_WORKSPACE 'assets\icons\peek.ico'
+          & $iscc `
+            "/DMyAppVersion=$($env:APP_VERSION)" `
+            "/DSourceDir=$stageDir" `
+            "/DOutputDir=$assetsDir" `
+            "/DOutputBaseFilename=$setupBase" `
+            "/DIconFile=$iconPath" `
+            $issPath
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+          $setupExe = Join-Path $assetsDir "$setupBase.exe"
+          if (-not (Test-Path $setupExe)) { throw "Expected installer not found: $setupExe" }
+          Write-Host "Installer EXE created: $setupExe ($([math]::Round((Get-Item $setupExe).Length / 1MB, 2)) MB)"
+
+          $hashes = @($zipPath, $setupExe) | ForEach-Object {
+            $h = (Get-FileHash -Path $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $(Split-Path -Leaf $_)"
+          }
+          $sumPath = Join-Path $assetsDir 'SHA256SUMS.txt'
+          $hashes | Set-Content -Encoding UTF8 $sumPath
+          Get-Content $sumPath
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PEeK-${{ steps.meta.outputs.TAG_NAME }}-windows-x64
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.PUBLISH_RELEASE == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.meta.outputs.TAG_NAME }}
+        run: |
+          $files = Get-ChildItem -Path 'release-assets' -File | Select-Object -ExpandProperty FullName
+          gh release view $env:TAG_NAME 1>$null 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $env:TAG_NAME exists; uploading assets with --clobber..."
+            gh release upload $env:TAG_NAME @files --clobber
+          } else {
+            Write-Host "Creating GitHub Release $env:TAG_NAME..."
+            gh release create $env:TAG_NAME @files --title "PEeK $($env:TAG_NAME)" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release command failed with exit code $LASTEXITCODE" }

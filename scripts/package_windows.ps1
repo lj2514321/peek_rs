@@ -1,30 +1,66 @@
 param(
-    [string]$OutDir = "f:\peek-rs\dist\PEeK-rs-x64",
+    [string]$OutDir = "",
     [string]$LibMpvPath = "f:\embyplayer\build\windows\x64\runner\Release\libmpv-2.dll",
-    [string]$ThirdPartyPath = "f:\embyplayer\build\windows\x64\runner\Release\THIRD_PARTY_NOTICES.txt"
+    [string]$ThirdPartyPath = "f:\embyplayer\build\windows\x64\runner\Release\THIRD_PARTY_NOTICES.txt",
+    [switch]$SkipBuild,
+    [switch]$RequireLibMpv
 )
 
 $ErrorActionPreference = "Stop"
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY, Env:ALL_PROXY -ErrorAction SilentlyContinue
-$env:NO_PROXY = '*'
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    $OutDir = Join-Path $RepoRoot "dist\PEeK-rs-x64"
+}
 
-Push-Location "f:\peek-rs"
+if ($env:GITHUB_ACTIONS -ne "true") {
+    $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+    Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY, Env:ALL_PROXY -ErrorAction SilentlyContinue
+    $env:NO_PROXY = '*'
+}
+
+Push-Location $RepoRoot
 try {
-    cargo build --release -p peek-app
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+    if (-not $SkipBuild) {
+        cargo build --release -p peek-app
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+    }
+
+    $exeSrc = Join-Path $RepoRoot "target\release\peek-app.exe"
+    if (-not (Test-Path $exeSrc)) {
+        throw "Release binary not found at $exeSrc"
+    }
 
     if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-    Copy-Item "f:\peek-rs\target\release\peek-app.exe" (Join-Path $OutDir "PEeK.exe") -Force
-    if (Test-Path $LibMpvPath) {
+    Copy-Item $exeSrc (Join-Path $OutDir "PEeK.exe") -Force
+
+    if (-not [string]::IsNullOrWhiteSpace($LibMpvPath) -and (Test-Path $LibMpvPath)) {
         Copy-Item $LibMpvPath (Join-Path $OutDir "libmpv-2.dll") -Force
+    } elseif ($RequireLibMpv) {
+        throw "Required libmpv-2.dll not found at $LibMpvPath"
     } else {
         Write-Warning "libmpv-2.dll not found at $LibMpvPath"
     }
-    if (Test-Path $ThirdPartyPath) {
-        Copy-Item $ThirdPartyPath (Join-Path $OutDir "THIRD_PARTY_NOTICES.txt") -Force
+
+    $noticeDest = Join-Path $OutDir "THIRD_PARTY_NOTICES.txt"
+    if (-not [string]::IsNullOrWhiteSpace($ThirdPartyPath) -and (Test-Path $ThirdPartyPath)) {
+        Copy-Item $ThirdPartyPath $noticeDest -Force
+    } else {
+        @"
+PEeK (Rust + iced_wgpu) - Third-Party Notices
+
+This distribution bundles or links against third-party open-source software:
+
+1. PEeK desktop client
+   - Built with Rust, iced 0.14.0 (with local iced_wgpu patch), wgpu 27.0.1, tokio, reqwest, rusqlite, image, and windows-rs.
+
+2. libmpv-2.dll
+   - Upstream binary build: media-kit/libmpv-win32-video-build (release tag 2023-09-24, git-652a1dd)
+   - Source & build scripts: https://github.com/media-kit/libmpv-win32-video-build
+   - Upstream mpv project: https://github.com/mpv-player/mpv
+   - License: Subject to the LGPL-2.1+ / GPL-2.0+ terms of the upstream mpv and FFmpeg build.
+"@ | Set-Content -Encoding UTF8 $noticeDest
     }
 
     @"
