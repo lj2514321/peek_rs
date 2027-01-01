@@ -11,6 +11,7 @@ use peek_domain::AppThemePreset;
 #[allow(dead_code)]
 pub const RADIUS_MICRO: f32 = 6.0;
 pub const RADIUS_BADGE: f32 = 8.0;
+#[allow(dead_code)]
 pub const RADIUS_BUTTON: f32 = 10.0;
 pub const RADIUS_INPUT: f32 = 12.0;
 pub const RADIUS_MENU: f32 = 14.0;
@@ -204,6 +205,50 @@ impl PeekPalette {
             iced::Theme::Light
         } else {
             iced::Theme::Dark
+        }
+    }
+
+    /// Immersive player HUD palette (`f:\embyplayer\lib\src\core\presentation\app_theme.dart`):
+    /// pure-black canvas, Spotlight Gold `#E2BD72`, projector sky `#7BB8F0` and the
+    /// `#070810` chrome scrim. The HUD never follows the browsing theme.
+    pub fn cinema() -> Self {
+        let white = |a: f32| Color::from_rgba(1.0, 1.0, 1.0, a);
+        Self {
+            is_light: false,
+            canvas: Color::from_rgb8(0x0B, 0x0D, 0x12),
+            canvas_lift: Color::from_rgb8(0x17, 0x1B, 0x26),
+            search_surface: Color::from_rgb8(0x17, 0x1B, 0x26),
+            tonal_surface: white(0.08),
+            tonal_surface_elevated: white(0.12),
+            tonal_border: white(0.14),
+            surface_low: white(0.12),
+            surface: white(0.20),
+            surface_high: white(0.28),
+            outline: white(0.22),
+            text_primary: Color::WHITE,
+            text_secondary: white(0.85),
+            text_muted: white(0.65),
+            accent: Color::from_rgb8(0xE2, 0xBD, 0x72),
+            accent_light: Color::from_rgb8(0xFF, 0xD2, 0x7D),
+            on_accent: Color::from_rgb8(0x19, 0x14, 0x0B),
+            accent_soft: Color::from_rgba(0.886, 0.741, 0.447, 0.16),
+            projector_sky: Color::from_rgb8(0x7B, 0xB8, 0xF0),
+            glow_blue: Color::from_rgb8(0x5E, 0x9E, 0xE0),
+            rating_gold: Color::from_rgb8(0xE2, 0xBD, 0x72),
+            favorite_rose: Color::from_rgb8(0xFB, 0x71, 0x85),
+            warning: Color::from_rgb8(0xD9, 0xB4, 0x82),
+            success: Color::from_rgb8(0x34, 0xD3, 0x99),
+            danger: Color::from_rgb8(0xFB, 0x71, 0x85),
+            glass_tint: Color::from_rgba(0.043, 0.051, 0.071, 0.26),
+            dock_tint: Color::from_rgba(0.043, 0.051, 0.071, 0.26),
+            scrim_rgb: [0.027, 0.031, 0.063],
+            scrim_top_alpha: 0.80,
+            scrim_bottom_alpha: 0.40,
+            menu_top: Color::from_rgba(0.106, 0.125, 0.165, 0.94),
+            menu_bottom: Color::from_rgba(0.059, 0.067, 0.094, 0.97),
+            shadow_color: Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            card_badge_bg: Color::from_rgba(0.059, 0.067, 0.094, 0.90),
+            track_bg: white(0.14),
         }
     }
 
@@ -478,73 +523,49 @@ pub fn rail_arrow_style(
 }
 
 /// Clean transparent poster card button; hover emphasis sits on the lifted artwork rim.
+/// `follow_t` is the trailing card hover progress (0..1), so the fill glides in with the
+/// shadow instead of snapping on `Status::Hovered`.
 pub fn poster_button_style(
     p: PeekPalette,
-    hovered_id_match: bool,
+    follow_t: f32,
 ) -> impl Fn(&iced::Theme, iced::widget::button::Status) -> iced::widget::button::Style {
-    move |_, status| {
-        let hovered = hovered_id_match || matches!(status, iced::widget::button::Status::Hovered);
-        iced::widget::button::Style {
-            background: Some(Background::Color(if hovered {
-                if p.is_light {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.36)
-                } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.05)
-                }
-            } else {
-                Color::TRANSPARENT
-            })),
-            border: Border {
-                color: if hovered {
-                    p.tonal_border
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: 1.0,
-                radius: RADIUS_CARD.into(),
+    let t = follow_t.clamp(0.0, 1.0);
+    let hover_bg = if p.is_light {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.36)
+    } else {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.05)
+    };
+    move |_, _status| iced::widget::button::Style {
+        background: Some(Background::Color(Color {
+            a: hover_bg.a * t,
+            ..hover_bg
+        })),
+        border: Border {
+            color: Color {
+                a: p.tonal_border.a * t,
+                ..p.tonal_border
             },
-            ..Default::default()
-        }
+            width: 1.0,
+            radius: RADIUS_CARD.into(),
+        },
+        ..Default::default()
     }
 }
 
-/// Palette-matched slider (`seek` & `volume` & Settings controls).
-pub fn cinema_slider_style(
-    p: PeekPalette,
-) -> impl Fn(&iced::Theme, iced::widget::slider::Status) -> iced::widget::slider::Style {
-    use iced::widget::slider::{Handle, HandleShape, Rail, Status, Style};
-    move |_, status| {
-        let active = matches!(status, Status::Hovered | Status::Dragged);
-        Style {
-            rail: Rail {
-                backgrounds: (
-                    Background::Color(if active { p.accent_light } else { p.accent }),
-                    Background::Color(p.track_bg),
-                ),
-                width: if active { 6.0 } else { 4.5 },
-                border: Border {
-                    radius: 3.0.into(),
-                    ..Default::default()
-                },
-            },
-            handle: Handle {
-                shape: HandleShape::Rectangle {
-                    width: if active { 34 } else { 20 },
-                    border_radius: 10.0.into(),
-                },
-                background: Background::Color(if active {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.52)
-                } else {
-                    Color::WHITE
-                }),
-                border_width: if active { 1.5 } else { 1.0 },
-                border_color: if active {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.92)
-                } else {
-                    p.tonal_border
-                },
-            },
-        }
+/// Borderless, transparent `text_input` for use inside a glass capsule (the capsule is the
+/// surface); used by the top-bar search box.
+pub fn bare_input_style(p: PeekPalette) -> iced::widget::text_input::Style {
+    iced::widget::text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border {
+            width: 0.0,
+            radius: RADIUS_BADGE.into(),
+            ..Default::default()
+        },
+        icon: p.text_muted,
+        placeholder: p.text_secondary,
+        value: p.text_primary,
+        selection: p.accent_soft,
     }
 }
 

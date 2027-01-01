@@ -39,6 +39,11 @@ pub struct TrackInfo {
     pub lang: String,
     pub codec: String,
     pub selected: bool,
+    pub default: bool,
+    pub forced: bool,
+    pub external: bool,
+    /// Audio channel count (`audio-channels`, `0` for non-audio tracks).
+    pub audio_channels: u32,
 }
 
 pub fn parse_track_list_json(raw: &str) -> Vec<TrackInfo> {
@@ -73,6 +78,52 @@ pub fn parse_track_list_json(raw: &str) -> Vec<TrackInfo> {
                             .get("selected")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false),
+                        default: t
+                            .get("default")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        forced: t
+                            .get("forced")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        external: t
+                            .get("external")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        audio_channels: t
+                            .get("audio-channels")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0) as u32,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChapterInfo {
+    pub title: String,
+    pub start_sec: f64,
+}
+
+/// Parses mpv's JSON `chapter-list` node (`[{"title":"…","time":12.5}, …]`).
+pub fn parse_chapter_list_json(raw: &str) -> Vec<ChapterInfo> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    val.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    let time = c.get("time")?.as_f64()?;
+                    Some(ChapterInfo {
+                        title: c
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        start_sec: time.max(0.0),
                     })
                 })
                 .collect()
@@ -551,6 +602,33 @@ impl MpvRuntime {
             .unwrap_or_default()
     }
 
+    pub fn read_chapters(&self) -> Vec<ChapterInfo> {
+        self.get_property_str("chapter-list")
+            .map(|raw| parse_chapter_list_json(&raw))
+            .unwrap_or_default()
+    }
+
+    /// Absolute playback position (ms) up to which the demuxer has buffered data.
+    ///
+    /// `demuxer-cache-time` is the end of the cached range for file-like streams; live / HLS
+    /// streams only expose `demuxer-cache-duration` (seconds cached ahead), which is applied on
+    /// top of the current position instead.
+    pub fn buffered_ms(&self) -> u64 {
+        if let Some(t) = self
+            .get_property_str("demuxer-cache-time")
+            .and_then(|s| s.parse::<f64>().ok())
+        {
+            if t > 0.0 {
+                return (t * 1000.0) as u64;
+            }
+        }
+        let ahead = self
+            .get_property_str("demuxer-cache-duration")
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        self.position_ms() + (ahead.max(0.0) * 1000.0) as u64
+    }
+
     pub fn set_audio_track(&self, id: i64) -> Result<(), MpvError> {
         self.set_property_str("aid", &id.to_string())
     }
@@ -635,6 +713,23 @@ mod tests {
         assert_eq!(tracks[2].kind, "sub");
         assert_eq!(tracks[2].title, "简体中文");
         assert!(!tracks[2].selected);
+    }
+
+    #[test]
+    fn parses_mpv_chapter_list_json() {
+        let raw = r#"[
+            {"title":"Intro","time":0.0},
+            {"title":"","time":125.5},
+            {"title":"Credits","time":5120.25}
+        ]"#;
+        let chapters = parse_chapter_list_json(raw);
+        assert_eq!(chapters.len(), 3);
+        assert_eq!(chapters[0].title, "Intro");
+        assert!((chapters[1].start_sec - 125.5).abs() < 1e-9);
+        assert_eq!(chapters[1].title, "");
+        assert!((chapters[2].start_sec - 5120.25).abs() < 1e-9);
+        assert!(parse_chapter_list_json("not json").is_empty());
+        assert!(parse_chapter_list_json(r#"[{"title":"no time"}]"#).is_empty());
     }
 
     #[test]

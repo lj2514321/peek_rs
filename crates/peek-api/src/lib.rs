@@ -360,6 +360,34 @@ impl EmbyClient {
         Ok(parse_items_array(session, body.get("Items")))
     }
 
+    /// Sample playable videos across all visible libraries, or refresh the
+    /// current day's saved IDs with live permissions and user data.
+    pub async fn fetch_recommendations(
+        &self,
+        session: &AuthenticatedServer,
+        ids: &[String],
+    ) -> Result<Vec<MediaItem>, MediaLibraryError> {
+        let path = format!("Users/{}/Items", session.user_id);
+        let joined = ids.join(",");
+        let mut params = vec![
+            ("Recursive", "true"),
+            ("IncludeItemTypes", "Movie,Episode,Video"),
+            ("MediaTypes", "Video"),
+            ("Filters", "IsNotFolder"),
+            ("Fields", "Overview,ProductionYear,RunTimeTicks,UserData,SeriesName"),
+            ("EnableUserData", "true"),
+            ("EnableTotalRecordCount", "false"),
+            ("Limit", "30"),
+        ];
+        if ids.is_empty() {
+            params.push(("SortBy", "Random"));
+        } else {
+            params.push(("Ids", joined.as_str()));
+        }
+        let body = self.get_json(session, &path, &params).await?;
+        Ok(parse_items_array(session, body.get("Items")))
+    }
+
     pub async fn fetch_latest_movies(
         &self,
         session: &AuthenticatedServer,

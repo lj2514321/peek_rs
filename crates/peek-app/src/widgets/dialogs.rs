@@ -1,5 +1,6 @@
 //! Floating overlays aligned with `f:\embyplayer\DESIGN.md`:
-//! - `search_dropdown`: live `TopSearchBar` popover (`PeekSolidPanel`, `Ctrl+F`)
+//! - `search_dropdown`: live `TopSearchBar` popover (`PeekSolidPanel`, `Ctrl+F`); the top-bar
+//!   capsule is the single search input, this panel only lists results / recent searches
 //! - `context_menu`: `14px` concentric pour-grow card menu (`6px` pad + `8px` row)
 //! - `confirm_dialog`: `38px` Apple HIG confirm alert (`14px` inset + `24px` pill)
 //! - `quick_connect_dialog`: live Jellyfin Quick Connect code + polling state
@@ -16,8 +17,10 @@ use crate::theme::{
     FONT_DISPLAY, FONT_MONO, RADIUS_ALERT, RADIUS_BADGE, RADIUS_CAPSULE, RADIUS_CARD, RADIUS_INPUT,
     RADIUS_MENU,
 };
+use crate::views::shell::TOP_STRIP_HEIGHT;
 use crate::widgets::controls::keycap;
 
+/// Results / recent-search list under the top-bar search input (no input of its own).
 pub fn search_dropdown<'a>(
     query: &'a str,
     history: &'a [String],
@@ -25,21 +28,7 @@ pub fn search_dropdown<'a>(
     loading: bool,
     p: PeekPalette,
 ) -> Element<'a, Message> {
-    let mut body = column![
-        row![
-            icon(Icon::Search, 15.0, p.text_muted),
-            text_input("搜索影片、剧集或演员...", query)
-                .on_input(Message::SearchInputChanged)
-                .on_submit(Message::SearchSubmit)
-                .style(input_style(p))
-                .padding([8, 12])
-                .width(Length::Fill),
-            keycap("Esc", p),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(8);
+    let mut body = column![].spacing(8);
 
     if loading {
         body = body.push(text("正在检索...").size(12).color(p.text_muted));
@@ -108,20 +97,32 @@ pub fn search_dropdown<'a>(
         .padding(12)
         .style(move |_| smoked_panel_style(p, RADIUS_CARD));
 
-    mouse_area(
-        container(panel)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Start)
-            .padding(Padding {
-                top: 56.0,
-                right: 16.0,
-                bottom: 16.0,
-                left: 16.0,
-            }),
+    // The outside-click catcher starts below the top strip, so the top-bar search input stays
+    // interactive (caret, selection, focus) while the dropdown is open.
+    container(
+        mouse_area(
+            container(panel)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Start)
+                .padding(Padding {
+                    top: 2.0,
+                    right: 16.0,
+                    bottom: 16.0,
+                    left: 16.0,
+                }),
+        )
+        .on_press(Message::CloseOverlays),
     )
-    .on_press(Message::CloseOverlays)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(Padding {
+        top: TOP_STRIP_HEIGHT,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    })
     .into()
 }
 

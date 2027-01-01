@@ -19,7 +19,7 @@ Windows x64 原生 Rust 重构版 Jellyfin / Emby 桌面客户端。
 
 ## 当前验证基线
 
-- **单元测试**：`48 / 48` 通过，`0` 编译警告（含全部 7 个 WGSL 着色器 `naga` 校验）。
+- **单元测试**：`60 / 60` 通过（含全部 7 个 WGSL 着色器 `naga` 校验）。
 - **便携包体积**：`50.62 MB`（`PEeK.exe` 19.40 MB + `libmpv-2.dll` 28.39 MB + `THIRD_PARTY_NOTICES.txt` 2.83 MB）。
 - **启动冒烟**：Vulkan `NVIDIA GeForce GTX 1660`，`boot_ms: ~12–14 ms`，`ws_mb: 13.1 MB / priv_mb: 3.0 MB`。
 

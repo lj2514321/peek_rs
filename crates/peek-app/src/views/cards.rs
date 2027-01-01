@@ -300,19 +300,20 @@ pub fn section_rail<'a>(
 
     let mut strip = row![].spacing(14);
     for item in items {
-        strip = strip.push(poster_card_with_motion(
-            item,
-            images,
-            motion.hovered_card.as_deref(),
-            motion.card_hover_t(&item.id),
-            motion.card_press_t(&item.id),
-            hidden_card_id,
-            PosterSource::Rail(rail_id),
-            p,
-            card_w,
-            false,
-            false,
-        ));
+    strip = strip.push(poster_card_with_motion(
+        item,
+        images,
+        motion.hovered_card.as_deref(),
+        motion.card_hover_t(&item.id),
+        motion.card_follow_t(&item.id),
+        motion.card_press_t(&item.id),
+        hidden_card_id,
+        PosterSource::Rail(rail_id),
+        p,
+        card_w,
+        false,
+        false,
+    ));
     }
 
     let header = row![
@@ -380,6 +381,7 @@ pub fn poster_grid<'a>(
             images,
             motion.hovered_card.as_deref(),
             motion.card_hover_t(&item.id),
+            motion.card_follow_t(&item.id),
             motion.card_press_t(&item.id),
             hidden_card_id,
             PosterSource::Grid,
@@ -421,6 +423,7 @@ pub fn poster_card<'a>(
         images,
         hovered_id,
         hover_t,
+        hover_t,
         0.0,
         hidden_card_id,
         source,
@@ -437,6 +440,7 @@ pub fn poster_card_with_motion<'a>(
     images: &'a HashMap<String, Handle>,
     hovered_id: Option<&'a str>,
     hover_t_raw: f32,
+    follow_t_raw: f32,
     press_t_raw: f32,
     hidden_card_id: Option<&'a str>,
     source: PosterSource,
@@ -459,6 +463,12 @@ pub fn poster_card_with_motion<'a>(
         0.0
     } else {
         0.0
+    };
+    // Shadow / stroke / title / quick-play trail the scale (layered follow-through).
+    let follow_t = if is_hidden {
+        0.0
+    } else {
+        follow_t_raw.clamp(0.0, 1.0)
     };
     let press_t = if is_hidden {
         0.0
@@ -568,31 +578,31 @@ pub fn poster_card_with_motion<'a>(
         Space::new().width(0).height(0).into()
     };
 
-    let artwork_shadow = if hover_t > 0.02 && !is_hidden {
+    let artwork_shadow = if follow_t > 0.02 && !is_hidden {
         Shadow {
             color: Color::from_rgba(
                 0.10,
                 0.11,
                 0.13,
-                hover_t * if p.is_light { 0.24 } else { 0.48 },
+                follow_t * if p.is_light { 0.24 } else { 0.48 },
             ),
-            offset: Vector::new(0.0, 10.0 * hover_t),
-            blur_radius: 22.0 * hover_t,
+            offset: Vector::new(0.0, 10.0 * follow_t),
+            blur_radius: 22.0 * follow_t,
         }
     } else {
         Shadow::default()
     };
     let artwork_border_color = if is_selected {
         p.accent
-    } else if hover_t > 0.01 && !is_hidden {
-        lerp_color(p.tonal_border, Color { a: 0.78, ..p.accent }, hover_t)
+    } else if follow_t > 0.01 && !is_hidden {
+        lerp_color(p.tonal_border, Color { a: 0.78, ..p.accent }, follow_t)
     } else {
         p.tonal_border
     };
     let artwork_border_w = if is_selected {
         2.0
     } else {
-        1.0 + 0.6 * hover_t
+        1.0 + 0.6 * follow_t
     };
 
     let artwork = container(stack![
@@ -640,10 +650,10 @@ pub fn poster_card_with_motion<'a>(
         text(truncate_for_width(&item.name, card_w - 2.0, 13.0))
             .size(13)
             .wrapping(iced::widget::text::Wrapping::None)
-            .color(if is_hovered || is_selected {
+            .color(if is_selected {
                 p.accent_light
             } else {
-                p.text_primary
+                lerp_color(p.text_primary, p.accent_light, follow_t)
             }),
     )
     .width(Length::Fixed(card_w))
@@ -672,7 +682,7 @@ pub fn poster_card_with_motion<'a>(
     let btn = button(body)
         .on_press(on_press)
         .padding(5)
-        .style(poster_button_style(p, is_hovered || is_selected));
+        .style(poster_button_style(p, if is_selected { 1.0 } else { follow_t }));
 
     let base_card = AnchorCard::new(btn, source, card_artwork_bounds);
 
@@ -680,7 +690,7 @@ pub fn poster_card_with_motion<'a>(
     let quick_play_layer: Element<'a, Message> =
         if is_hovered && !bulk_mode && item.kind != MediaItemKind::Person && !is_hidden {
             let qp_icon_col = Color {
-                a: hover_t,
+                a: follow_t,
                 ..if p.is_light { p.accent } else { p.accent_light }
             };
             let qp_btn = button(
@@ -695,21 +705,21 @@ pub fn poster_card_with_motion<'a>(
             .style(move |_, status| {
                 let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 let bg = if hov {
-                    Color { a: hover_t, ..p.accent }
+                    Color { a: follow_t, ..p.accent }
                 } else if p.is_light {
-                    Color::from_rgba(0.98, 0.97, 0.95, 0.92 * hover_t)
+                    Color::from_rgba(0.98, 0.97, 0.95, 0.92 * follow_t)
                 } else {
-                    Color::from_rgba(0.14, 0.16, 0.20, 0.84 * hover_t)
+                    Color::from_rgba(0.14, 0.16, 0.20, 0.84 * follow_t)
                 };
                 button::Style {
                     background: Some(Background::Color(bg)),
                     border: Border {
                         color: if hov {
-                            Color { a: hover_t, ..p.accent_light }
+                            Color { a: follow_t, ..p.accent_light }
                         } else if p.is_light {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.90 * hover_t)
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.90 * follow_t)
                         } else {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.24 * hover_t)
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.24 * follow_t)
                         },
                         width: 1.0,
                         radius: 18.0.into(),
@@ -719,10 +729,10 @@ pub fn poster_card_with_motion<'a>(
                             0.08,
                             0.09,
                             0.11,
-                            hover_t * if p.is_light { 0.22 } else { 0.42 },
+                            follow_t * if p.is_light { 0.22 } else { 0.42 },
                         ),
-                        offset: Vector::new(0.0, 4.0 * hover_t),
-                        blur_radius: 12.0 * hover_t,
+                        offset: Vector::new(0.0, 4.0 * follow_t),
+                        blur_radius: 12.0 * follow_t,
                     },
                     text_color: if hov { p.on_accent } else { p.accent },
                     ..Default::default()

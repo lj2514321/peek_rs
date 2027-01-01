@@ -8,7 +8,7 @@ use iced::gradient::Linear;
 use iced::widget::image::Handle;
 use iced::widget::shader::{self, Shader};
 use iced::widget::{
-    button, container, float, row, scrollable, stack, text, tooltip, Id, Space,
+    button, container, float, mouse_area, row, scrollable, stack, text, text_input, tooltip, Id, Space,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Radians, Rectangle,
@@ -20,19 +20,25 @@ use crate::icons::{icon, Icon};
 use crate::messages::{Message, Page, Tab};
 use crate::motion::PosterSource;
 use crate::theme::{
-    dock_item_style, pill_button_style, smoked_panel_style, PeekPalette, BROWSE_MAX_WIDTH,
-    DETAIL_MAX_WIDTH, FONT_DISPLAY, OPERATE_MAX_WIDTH, RADIUS_CAPSULE, RADIUS_CARD,
+    bare_input_style, dock_item_style, pill_button_style, smoked_panel_style, PeekPalette,
+    BROWSE_MAX_WIDTH, DETAIL_MAX_WIDTH, FONT_DISPLAY, OPERATE_MAX_WIDTH, RADIUS_CAPSULE,
+    RADIUS_CARD,
 };
 use crate::views::cards::ARTWORK_RADIUS;
 use crate::views::{browse, detail, dock, player, system, truncate_title, ViewState};
-use crate::widgets::controls::{glass_capsule, keycap, window_rim};
+use crate::widgets::controls::{glass_capsule_alpha, keycap, window_rim};
+use crate::widgets::hover_button::hover_btn;
 use crate::widgets::dialogs::{
     confirm_dialog, context_menu, library_filter_dialog, library_sort_menu, quick_connect_dialog,
     search_dropdown, shortcuts_modal,
 };
 use crate::widgets::smooth_scroll::{OverscrollTranslate, SmoothScrollArea};
 
-const TOP_STRIP_HEIGHT: f32 = 54.0;
+/// Height of the floating top strip (`40px` content + `2 × 7px` padding). Overlays that catch
+/// outside clicks start below it so top-bar controls (including the search input) stay interactive.
+pub const TOP_STRIP_HEIGHT: f32 = 54.0;
+/// Widget id of the top-bar search input (the only search input; focused when the dropdown opens).
+pub const SEARCH_INPUT_ID: &str = "top_search";
 
 pub(super) fn content_padding(window_width: f32, bottom: f32) -> Padding {
     let side = if window_width < 720.0 { 20.0 } else { 32.0 };
@@ -244,6 +250,18 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
     if matches!(s.page, Page::Detail) {
         root_layers = root_layers.push(detail::build_detail_backdrop(&s));
     }
+    let top_retract = m.top_bar_retract.value.clamp(0.0, 1.0);
+    let top_lift_px = top_retract * 68.0;
+    let top_overlay: Element<'a, Message> = if top_retract < 0.96 {
+        container(OverscrollTranslate::vertical(-top_lift_px, build_top_bar(&s)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Start)
+            .into()
+    } else {
+        Space::new().width(0).height(0).into()
+    };
+
     root_layers = root_layers
         .push(scrolled_body)
         .push(dome_layer)
@@ -254,12 +272,7 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
                 .height(Length::Fill)
                 .align_y(Alignment::End),
         )
-        .push(
-            container(build_top_bar(&s))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(Alignment::Start),
-        )
+        .push(top_overlay)
         .push(bottom_overlay);
 
     // Floating shared poster flight (above the radial dome wave)
@@ -360,6 +373,7 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
 
 fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let p = s.palette;
+    let top_opacity = (1.0 - s.motion.top_bar_retract.value).clamp(0.0, 1.0);
     let can_go_back = !matches!(s.page, Page::Tab(_));
     let signed_in = s.session.is_some();
 
@@ -417,7 +431,7 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
 
     let mut left = row![].spacing(10).align_y(Alignment::Center);
     if can_go_back {
-        left = left.push(glass_capsule(
+        left = left.push(glass_capsule_alpha(
             4,
             button(
                 row![icon(Icon::Back, 14.0, p.text_primary), text("返回").size(12).color(p.text_primary)]
@@ -432,6 +446,7 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             40.0,
             p,
             0.30,
+            top_opacity,
         ));
     }
     left = left.push(brand);
@@ -448,23 +463,53 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             _ => String::new(),
         };
         let w = (sub_title.chars().count() as f32 * 11.5 + 48.0).clamp(140.0, 420.0);
-        glass_capsule(
+        glass_capsule_alpha(
             1,
             text(sub_title).size(13).font(FONT_DISPLAY).color(p.text_primary).into(),
             Length::Fixed(w),
             40.0,
             p,
             0.30,
+            top_opacity,
         )
     } else {
-        let search_w = if s.window_size.width < 920.0 { 220.0 } else { 318.0 };
-        glass_capsule(
-            1,
+        let (search_w, search_hint) = if s.window_size.width < 920.0 {
+            (220.0, "搜索媒体或演员…")
+        } else {
+            (318.0, "搜索影片、剧集或演员...")
+        };
+        // Single search box: the top-bar capsule itself becomes the live input while the
+        // dropdown is open (the dropdown only lists results / recent searches).
+        let search_content: Element<'a, Message> = if s.search_dropdown_open {
+            row![
+                icon(Icon::Search, 14.0, p.text_muted),
+                text_input(search_hint, s.search_input)
+                    .id(SEARCH_INPUT_ID)
+                    .on_input(Message::SearchInputChanged)
+                    .on_submit(Message::SearchSubmit)
+                    .size(12)
+                    .padding([8, 0])
+                    .width(Length::Fill)
+                    .style(move |_, _| bare_input_style(p)),
+                keycap("Esc", p),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .padding([0, 12])
+            .into()
+        } else {
+            // Closed: show the current query (if any) in place of the hint.
+            let label = if s.search_input.trim().is_empty() {
+                search_hint
+            } else {
+                s.search_input
+            };
             button(
                 container(
                     row![
                         icon(Icon::Search, 14.0, p.text_muted),
-                        text("搜索影片、剧集或演员...").size(12).color(p.text_secondary),
+                        text(label).size(12).color(p.text_secondary),
                         Space::new().width(Length::Fill),
                         keycap("Ctrl+F", p),
                     ]
@@ -492,35 +537,41 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                 },
                 ..Default::default()
             })
-            .into(),
+            .into()
+        };
+        glass_capsule_alpha(
+            1,
+            search_content,
             Length::Fixed(search_w),
             40.0,
             p,
             0.30,
+            top_opacity,
         )
     };
 
-    let drag_l = button(Space::new().width(Length::Fill).height(Length::Fixed(40.0)))
-        .on_press(Message::WindowDrag)
-        .width(Length::Fill)
-        .style(|_, _| button::Style {
-            background: None,
-            ..Default::default()
-        });
-    let drag_r = button(Space::new().width(Length::Fill).height(Length::Fixed(40.0)))
-        .on_press(Message::WindowDrag)
-        .width(Length::Fill)
-        .style(|_, _| button::Style {
-            background: None,
-            ..Default::default()
-        });
+    let drag_bg = mouse_area(Space::new().width(Length::Fill).height(Length::Fixed(40.0)))
+        .on_press(Message::WindowDrag);
 
     let account_label = s
         .session
         .map(|sess| format!("{} · {}", sess.user_name, sess.server.name))
         .unwrap_or_else(|| "未登录".into());
-    let account_display = truncate_title(&account_label, 16);
-    let util_w = (account_display.chars().count() as f32 * 7.2 + 96.0).clamp(142.0, 240.0);
+    let label_w: f32 = account_label
+        .chars()
+        .map(|c| {
+            if c == '·' || c == ' ' {
+                4.2
+            } else if c.is_ascii() {
+                6.2
+            } else {
+                12.0
+            }
+        })
+        .sum();
+    let max_util_w = if s.window_size.width < 920.0 { 172.0 } else { 216.0 };
+    let util_w = (label_w + 80.0).clamp(124.0, max_util_w);
+    let account_display = super::truncate_for_width(&account_label, util_w - 78.0, 12.0);
 
     // Unified utility capsule: [Shortcuts medallion | Account status pill]
     let account_btn = button(
@@ -540,13 +591,13 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                         ..Default::default()
                     }
                 }),
-                text(account_display).size(12).color(p.text_primary),
+                text(account_display).size(12).wrapping(iced::widget::text::Wrapping::None).color(p.text_primary),
             ]
-            .spacing(7)
+            .spacing(6)
             .align_y(Alignment::Center),
         )
         .height(Length::Fixed(30.0))
-        .padding([0, 10])
+        .padding([0, 8])
         .align_y(Alignment::Center),
     )
     .on_press(Message::SwitchTab(Tab::Settings))
@@ -595,7 +646,7 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     .delay(Duration::from_millis(40))
     .style(move |_| smoked_panel_style(p, 10.0));
 
-    let util_capsule = glass_capsule(
+    let util_capsule = glass_capsule_alpha(
         2,
         row![
             top_medallion_btn(
@@ -620,9 +671,10 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         40.0,
         p,
         0.30,
+        top_opacity,
     );
 
-    let win_controls = glass_capsule(
+    let win_controls = glass_capsule_alpha(
         3,
         row![
             win_btn(Icon::Minimize, Message::WindowMinimize, p, false),
@@ -637,18 +689,28 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         40.0,
         p,
         0.34,
+        top_opacity,
     );
 
     let right = row![util_capsule, win_controls]
         .spacing(8)
         .align_y(Alignment::Center);
 
+    let sides = row![left, Space::new().width(Length::Fill), right]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
     container(
-        row![left, drag_l, center_el, drag_r, right]
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .padding([7, 16]),
+        stack![
+            drag_bg,
+            sides,
+            container(center_el)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+        ]
+        .width(Length::Fill),
     )
+    .padding([7, 16])
     .width(Length::Fill)
     .into()
 }
@@ -660,55 +722,57 @@ fn top_medallion_btn<'a>(
     p: PeekPalette,
     is_close: bool,
 ) -> Element<'a, Message> {
-    let btn = button(
-        container(icon(kind, 13.5, p.text_primary))
-            .width(Length::Fixed(30.0))
-            .height(Length::Fixed(30.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center),
-    )
-    .on_press(msg)
-    .padding(0)
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered);
-        let (bg, border_color) = if hovered && is_close {
-            (
-                Color { a: 0.24, ..p.danger },
-                Color { a: 0.65, ..p.danger },
-            )
-        } else if hovered {
-            if p.is_light {
+    let btn = hover_btn(
+        button(
+            container(icon(kind, 13.5, p.text_primary))
+                .width(Length::Fixed(30.0))
+                .height(Length::Fixed(30.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .on_press(msg)
+        .padding(0)
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered);
+            let (bg, border_color) = if hovered && is_close {
                 (
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.86),
-                    Color::from_rgba(0.18, 0.20, 0.22, 0.16),
+                    Color { a: 0.24, ..p.danger },
+                    Color { a: 0.65, ..p.danger },
+                )
+            } else if hovered {
+                if p.is_light {
+                    (
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.86),
+                        Color::from_rgba(0.18, 0.20, 0.22, 0.16),
+                    )
+                } else {
+                    (
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.19),
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.24),
+                    )
+                }
+            } else if p.is_light {
+                (
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.62),
+                    Color::from_rgba(0.18, 0.20, 0.22, 0.18),
                 )
             } else {
                 (
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.19),
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.24),
+                    Color::from_rgba(0.08, 0.10, 0.14, 0.46),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.22),
                 )
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 15.0.into(),
+                },
+                ..Default::default()
             }
-        } else if p.is_light {
-            (
-                Color::from_rgba(1.0, 1.0, 1.0, 0.62),
-                Color::from_rgba(0.18, 0.20, 0.22, 0.18),
-            )
-        } else {
-            (
-                Color::from_rgba(0.08, 0.10, 0.14, 0.46),
-                Color::from_rgba(1.0, 1.0, 1.0, 0.22),
-            )
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            border: Border {
-                color: border_color,
-                width: 1.0,
-                radius: 15.0.into(),
-            },
-            ..Default::default()
-        }
-    });
+        }),
+    );
 
     if label.is_empty() {
         btn.into()

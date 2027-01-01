@@ -21,6 +21,9 @@ pub enum PlayerPopover {
     Audio,
     Subtitles,
     Speed,
+    Episodes,
+    Chapters,
+    Quality,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,6 +65,14 @@ pub enum Page {
 pub struct LibraryShelf {
     pub title: String,
     pub items: Vec<MediaItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HomeFeed {
+    pub resume: Vec<MediaItem>,
+    pub shelves: Vec<LibraryShelf>,
+    pub views: Vec<MediaItem>,
+    pub picks: crate::recommendations::PicksResult,
 }
 
 #[derive(Debug, Clone)]
@@ -109,9 +120,12 @@ pub enum Message {
     SessionExpired,
 
     // Home
-    HomeLoaded(Result<(Vec<MediaItem>, Vec<LibraryShelf>, Vec<MediaItem>), String>),
+    HomeLoaded(u64, Result<HomeFeed, String>),
     RefreshHome,
-    HeroSelect(usize),
+    CheckDailyPicks,
+    ShufflePicks,
+    PicksLoaded(u64, crate::recommendations::PicksResult),
+    HeroStep(i8),
     HeroAutoTick,
     HeroHover(bool),
 
@@ -193,6 +207,10 @@ pub enum Message {
     PlayerVideoClicked,
     PlayerEscape,
     PlayerWakeHud,
+    PlayerSeekHover(Option<u64>),
+    PlayerSeekChapter(usize),
+    PlayerTopBarPressed,
+    PlayerTopBarReleased,
     PlayerTick,
     PlayerFrameTick,
     PlayerStop,

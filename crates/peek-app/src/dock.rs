@@ -121,6 +121,20 @@ impl DockLayout {
         (COUNT - 1) as f32
     }
 
+    /// Split gaps between button edges. The midpoint between centers can be
+    /// inside the wider button while its neighbor is still expanding.
+    pub fn scrub_index(&self, window_x: f32) -> usize {
+        let x = window_x - self.bounds.x;
+        for i in 0..COUNT - 1 {
+            let right = self.centers[i] + self.widths[i] * 0.5;
+            let next_left = self.centers[i + 1] - self.widths[i + 1] * 0.5;
+            if x < (right + next_left) * 0.5 {
+                return i;
+            }
+        }
+        COUNT - 1
+    }
+
     pub fn sample(&self, values: &[f32; COUNT], slot: f32) -> f32 {
         let slot = slot.clamp(0.0, (COUNT - 1) as f32);
         let i = (slot as usize).min(COUNT - 2);

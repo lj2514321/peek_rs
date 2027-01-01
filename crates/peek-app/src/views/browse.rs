@@ -2,15 +2,14 @@
 //! Search results, Favorites (undo + empty CTA), and Actors grid.
 
 use iced::widget::image::Handle;
-use iced::widget::{button, column, container, image, mouse_area, row, text, text_input, Space};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
+use iced::widget::{button, column, container, mouse_area, row, text, text_input, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use peek_domain::{
-    MediaItem, MediaLibraryKindFilter, MediaLibrarySort, MediaLibraryStatusFilter,
+    MediaLibraryKindFilter, MediaLibrarySort, MediaLibraryStatusFilter,
 };
 
 use crate::anchor_card::AnchorCard;
 use crate::icons::{icon, Icon};
-use crate::image_cache::cache_key_for_url;
 use crate::messages::{LibraryDensity, Message, Tab};
 use crate::motion::PosterSource;
 use crate::theme::{
@@ -19,59 +18,45 @@ use crate::theme::{
     RADIUS_CARD, RADIUS_INPUT,
 };
 use crate::views::cards::{
-    empty_state_medallion, placeholder_box, poster_grid, section_rail, skeleton_home_view,
+    empty_state_medallion, poster_grid, section_rail, skeleton_home_view,
     skeleton_poster_grid,
 };
-use crate::views::{truncate_title, ViewState};
+use crate::views::{truncate_for_width, ViewState};
 use crate::widgets::controls::{meta_pill, page_header};
+
+mod poster_deck;
 
 pub fn build_home_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     let p = s.palette;
     let mut col = column![].spacing(24);
 
-    if s.home_loading && s.resume_items.is_empty() && s.home_shelves.is_empty() {
+    if s.home_loading && s.daily.items.is_empty() && s.resume_items.is_empty() && s.home_shelves.is_empty() {
         col = col.push(skeleton_home_view(s.motion.skeleton_phase, p));
         return col.into();
     }
 
-    let mut heroes: Vec<&MediaItem> = Vec::new();
-    for item in s.resume_items {
-        if heroes.len() >= 5 {
-            break;
-        }
-        heroes.push(item);
-    }
-    if heroes.len() < 5 {
-        for shelf in s.home_shelves {
-            for item in &shelf.items {
-                if heroes.len() >= 5 {
-                    break;
-                }
-                if !heroes.iter().any(|x| x.id == item.id) {
-                    heroes.push(item);
-                }
-            }
-        }
-    }
-
-    if !heroes.is_empty() {
-        let idx = s.hero_index % heroes.len();
-        col = col.push(build_hero_stage(s, heroes[idx], idx, heroes.len()));
-    } else {
+    if !s.daily.items.is_empty() {
+        let idx = s.hero_index % s.daily.items.len();
+        col = col.push(build_hero_stage(&HeroStage {
+            palette: p,
+            width: s.window_size.width,
+            daily: s.daily,
+            home_loading: s.home_loading,
+            motion: s.motion,
+            images: s.images,
+            poster_accent: s.poster_accent,
+        }, idx));
+    } else if !s.resume_items.is_empty() || !s.home_shelves.is_empty() {
         col = col.push(page_header(
-            "SCREENING ROOM",
-            "首页",
-            Some("尚未加载到片库内容，点击刷新试试。".into()),
+            "每日推荐",
+            "暂无可推荐的影片",
+            None,
             Some(
-                button(
-                    row![icon(Icon::Refresh, 14.0, p.text_primary), text("刷新片库").size(12)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                )
-                .on_press(Message::RefreshHome)
-                .style(pill_button_style(p, false, RADIUS_CAPSULE))
-                .padding([8, 16])
-                .into(),
+                button(text(if s.daily.loading { "正在加载…" } else { "换一批" }).size(12))
+                    .on_press_maybe((!s.daily.loading).then_some(Message::ShufflePicks))
+                    .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                    .padding([8, 16])
+                    .into(),
             ),
             p,
         ));
@@ -122,7 +107,7 @@ pub fn build_home_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         }
     }
 
-    if s.resume_items.is_empty() && s.home_shelves.is_empty() {
+    if s.daily.items.is_empty() && s.resume_items.is_empty() && s.home_shelves.is_empty() {
         col = col.push(
             container(
                 column![
@@ -131,6 +116,10 @@ pub fn build_home_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
                     text("点击「刷新片库」或切换到「媒体库」浏览全部影片。")
                         .size(13)
                         .color(p.text_secondary),
+                    button(text("刷新片库").size(12))
+                        .on_press(Message::RefreshHome)
+                        .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                        .padding([8, 16]),
                 ]
                 .spacing(10)
                 .align_x(Alignment::Center),
@@ -145,55 +134,35 @@ pub fn build_home_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     col.into()
 }
 
-fn build_hero_stage<'a>(
-    s: &ViewState<'a>,
-    item: &'a MediaItem,
-    active_idx: usize,
-    total: usize,
-) -> Element<'a, Message> {
+const POSTER_W: f32 = 188.0;
+const POSTER_H: f32 = 282.0;
+const STAGE_H: f32 = POSTER_H + 56.0;
+
+struct HeroStage<'a> {
+    palette: PeekPalette,
+    width: f32,
+    daily: &'a crate::recommendations::DailyPicks,
+    home_loading: bool,
+    motion: &'a crate::motion::MotionState,
+    images: &'a std::collections::HashMap<String, Handle>,
+    poster_accent: Option<[f32; 3]>,
+}
+
+fn build_hero_stage<'a>(s: &HeroStage<'a>, active_idx: usize) -> Element<'a, Message> {
+    let item = &s.daily.items[active_idx];
+    let total = s.daily.items.len();
     let p = s.palette;
     let ambient = s.poster_accent.unwrap_or(s.motion.cur_glow_a);
-
-    let poster_w = 188.0;
-    let poster_h = 282.0;
-    let poster: Element<'a, Message> = if s.motion.hidden_card(PosterSource::Hero) == Some(item.id.as_str()) {
-        Space::new().width(poster_w).height(poster_h).into()
-    } else if let Some(uri) = &item.image_uri {
-        let key = cache_key_for_url(uri);
-        if let Some(h) = s.images.get(&key) {
-            image(h.clone())
-                .width(Length::Fixed(poster_w))
-                .height(Length::Fixed(poster_h))
-                .content_fit(ContentFit::Cover)
-                .border_radius(RADIUS_CARD)
-                .into()
-        } else {
-            placeholder_box(poster_w, poster_h, &item.name, p)
-        }
-    } else {
-        placeholder_box(poster_w, poster_h, &item.name, p)
-    };
-
-    let framed_poster = container(poster).style(move |_| iced::widget::container::Style {
-        border: Border {
-            color: p.tonal_border,
-            width: 1.0,
-            radius: RADIUS_CARD.into(),
-        },
-        shadow: iced::Shadow {
-            color: if p.is_light {
-                Color::from_rgba(0.16, 0.15, 0.13, 0.22)
-            } else {
-                Color::from_rgba(ambient[0], ambient[1], ambient[2], 0.34)
-            },
-            offset: iced::Vector::new(0.0, 12.0),
-            blur_radius: 30.0,
-        },
-        ..Default::default()
-    });
+    let compact = s.width < 900.0;
+    let (pad, gap) = if compact { (20.0, 0.0) } else { (32.0, 12.0) };
+    let outer = super::shell::content_padding(s.width, 0.0);
+    let stage_w = (s.width - outer.left - outer.right).min(crate::theme::BROWSE_MAX_WIDTH);
+    let deck_w = (stage_w - pad - gap - if compact { 322.0 } else { 376.0 }).clamp(294.0, 448.0);
+    let info_w = stage_w - pad - gap - deck_w;
+    let title_size = if compact { 26.0 } else { 32.0 };
 
     let mut badges = row![
-        container(text("FEATURED").size(10).font(FONT_MONO).color(p.accent_light))
+        container(text("每日推荐").size(11).color(p.accent_light))
             .padding([3, 9])
             .style(move |_| badge_style(p.accent_soft, Color { a: 0.35, ..p.accent }, RADIUS_BADGE)),
         meta_pill(item.kind.label().to_string(), p, None),
@@ -215,8 +184,8 @@ fn build_hero_stage<'a>(
         .overview
         .as_deref()
         .filter(|t| !t.trim().is_empty())
-        .map(|t| truncate_title(t, 120))
-        .unwrap_or_else(|| "点击「立即播放」进入沉浸影院，或打开详情查看演员、剧集与相似推荐。".into());
+        .unwrap_or("打开详情查看演员、剧集与相似推荐。")
+        .replace(['\n', '\r'], " ");
 
     let cta_label = if item.resume_position_ms > 0 {
         "继续播放"
@@ -232,11 +201,11 @@ fn build_hero_stage<'a>(
         )
         .on_press(Message::TriggerPlayPlaceholder(item.clone()))
         .style(primary_cta_style(p, RADIUS_CAPSULE))
-        .padding([12, 26]),
+        .padding([12, if compact { 15 } else { 26 }]),
         button(text("查看详情").size(13))
             .on_press(Message::OpenDetail(item.clone(), None))
             .style(pill_button_style(p, false, RADIUS_CAPSULE))
-            .padding([11, 20]),
+        .padding([11, if compact { 12 } else { 20 }]),
         button(
             row![
                 icon(
@@ -251,47 +220,15 @@ fn build_hero_stage<'a>(
         )
         .on_press(Message::ToggleFavorite(item.clone()))
         .style(pill_button_style(p, item.favorite, RADIUS_CAPSULE))
-        .padding([11, 18]),
+        .padding([11, if compact { 12 } else { 18 }]),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
 
-    // Real resume progress rail (only strong linear ornament on Home, per home.md)
-    let progress_rail: Element<'a, Message> = if let Some(dur) = item.run_time_ms {
-        if dur > 0 && item.resume_position_ms > 0 {
-            let pct = (item.resume_position_ms as f32 / dur as f32).clamp(0.04, 1.0);
-            container(
-                container(Space::new().width(Length::Fixed(280.0 * pct)).height(Length::Fixed(3.0)))
-                    .style(move |_| iced::widget::container::Style {
-                        background: Some(Background::Color(p.accent)),
-                        border: Border {
-                            radius: 2.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
-            )
-            .width(Length::Fixed(280.0))
-            .style(move |_| iced::widget::container::Style {
-                background: Some(Background::Color(p.track_bg)),
-                border: Border {
-                    radius: 2.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .into()
-        } else {
-            Space::new().width(0).height(0).into()
-        }
-    } else {
-        Space::new().width(0).height(0).into()
-    };
-
     // Real numbered pager (no decorative meaningless dots, per home.md)
     let pager = row![
         button(icon(Icon::ChevronLeft, 14.0, p.text_secondary))
-            .on_press(Message::HeroSelect((active_idx + total - 1) % total))
+            .on_press_maybe((total > 1).then_some(Message::HeroStep(-1)))
             .style(pill_button_style(p, false, RADIUS_CAPSULE))
             .padding([5, 8]),
         text(format!("{} / {}", active_idx + 1, total))
@@ -299,16 +236,23 @@ fn build_hero_stage<'a>(
             .font(FONT_MONO)
             .color(p.text_muted),
         button(icon(Icon::ChevronRight, 14.0, p.text_secondary))
-            .on_press(Message::HeroSelect((active_idx + 1) % total))
+            .on_press_maybe((total > 1).then_some(Message::HeroStep(1)))
             .style(pill_button_style(p, false, RADIUS_CAPSULE))
             .padding([5, 8]),
         Space::new().width(10),
         button(
-            row![icon(Icon::Refresh, 13.0, p.text_secondary), text("刷新片库").size(11)]
+            row![
+                icon(Icon::Refresh, 13.0, p.text_secondary),
+                text(if s.daily.loading { "更换中…" } else { "换一批" }).size(11)
+            ]
                 .spacing(5)
                 .align_y(Alignment::Center),
         )
-        .on_press(Message::RefreshHome)
+        .on_press_maybe((!s.daily.loading && !s.home_loading).then_some(Message::ShufflePicks))
+        .style(pill_button_style(p, false, RADIUS_CAPSULE))
+        .padding([5, 12]),
+        button(text(if s.home_loading { "刷新中…" } else { "刷新片库" }).size(11))
+        .on_press_maybe((!s.daily.loading && !s.home_loading).then_some(Message::RefreshHome))
         .style(pill_button_style(p, false, RADIUS_CAPSULE))
         .padding([5, 12]),
     ]
@@ -317,36 +261,40 @@ fn build_hero_stage<'a>(
 
     let info_col = column![
         badges,
-        text(truncate_title(&item.name, 40))
-            .size(32)
+        text(truncate_for_width(&item.name, info_w * 0.91, title_size))
+            .size(title_size)
+            .wrapping(iced::widget::text::Wrapping::None)
             .font(FONT_DISPLAY)
             .color(p.text_primary),
-        text(overview).size(14).color(p.text_secondary),
+        text(truncate_for_width(&overview, info_w * 0.96, 14.0))
+            .size(14)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .color(p.text_secondary),
         Space::new().height(4),
         actions,
-        progress_rail,
-        Space::new().height(4),
+        Space::new().height(12),
         pager,
     ]
     .spacing(12)
     .width(Length::Fill);
 
     let stage = container(
-        row![info_col, framed_poster]
-            .spacing(32)
+        row![info_col, poster_deck::build(s, active_idx, deck_w)]
+            .spacing(gap)
             .align_y(Alignment::Center)
-            .padding([28, 32]),
+            .height(STAGE_H)
+            .padding(Padding { left: pad, ..Padding::ZERO }),
     )
     .width(Length::Fill)
     .style(move |_| stage_panel_style(p, ambient));
 
-    // The detail action lives in the first column, the actual artwork in the second.
+    // Both detail buttons fly from the actual front poster, never the whole stack.
     let anchored = AnchorCard::new(stage, PosterSource::Hero, |layout| {
         layout
             .children()
             .next()
             .and_then(|row| row.children().nth(1))
-            .map(|poster| poster.bounds())
+            .map(|deck| poster_deck::front_rect(deck.bounds()))
     });
     mouse_area(anchored)
         .on_enter(Message::HeroHover(true))
@@ -830,4 +778,73 @@ pub fn build_actors_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     col.into()
 }
 
-pub fn _unused_h(_h: &Handle) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::motion::MotionState;
+    use crate::recommendations::DailyPicks;
+    use iced::advanced::{layout::Limits, widget::Tree, Layout, Shell};
+    use iced::{mouse, Event, Point, Size};
+    use peek_domain::{AppThemePreset, MediaItem};
+
+    #[test]
+    fn daily_deck_clicks_resolve_the_visible_layer_and_anchor_the_front_poster() {
+        let renderer = super::super::tests::test_renderer();
+        let motion = MotionState::new([0.0; 3], [0.0; 3]);
+        let images = Default::default();
+        for count in 1..=5 {
+            let daily = DailyPicks {
+                items: (0..count).map(|i| MediaItem {
+                    id: i.to_string(),
+                    name: format!("测试影片 {i}"),
+                    ..Default::default()
+                }).collect(),
+                ..Default::default()
+            };
+            for width in [720.0, 1280.0] {
+                let s = HeroStage {
+                    daily: &daily, images: &images, motion: &motion, width,
+                    palette: PeekPalette::for_preset(AppThemePreset::MorandiLightSage),
+                    home_loading: false, poster_accent: None,
+                };
+                let mut stage = build_hero_stage(&s, count - 1);
+                let mut tree = Tree::new(stage.as_widget());
+                let size = Size::new(width - 64.0, STAGE_H);
+                let node = stage.as_widget_mut().layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+                assert_eq!(node.size(), size);
+                let layout = Layout::new(&node);
+                let front_x = size.width - 32.0 - POSTER_W;
+                for layer in 0..count.min(3) {
+                    let pos = match layer {
+                        0 => Point::new(front_x + 90.0, STAGE_H * 0.5),
+                        1 => Point::new(front_x + POSTER_W + 14.0, 92.0),
+                        _ => Point::new(front_x - 24.0, 92.0),
+                    };
+                    let mut messages = Vec::new();
+                    for event in [mouse::Event::ButtonPressed(mouse::Button::Left),
+                                  mouse::Event::ButtonReleased(mouse::Button::Left)] {
+                        stage.as_widget_mut().update(
+                            &mut tree, &Event::Mouse(event), layout, mouse::Cursor::Available(pos),
+                            &renderer, &mut iced::advanced::clipboard::Null, &mut Shell::new(&mut messages),
+                            &layout.bounds(),
+                        );
+                    }
+                    messages.retain(|m| !matches!(m, Message::HeroHover(_)));
+                    if layer == 0 {
+                        let [Message::OpenDetail(item, Some(anchor))] = messages.as_slice() else {
+                            panic!("front click at {pos:?} produced {messages:?}");
+                        };
+                        assert_eq!(item.id, (count - 1).to_string());
+                        assert_eq!(anchor.source, PosterSource::Hero);
+                        let rect = anchor.window_rect([pos.x, pos.y]);
+                        assert_eq!((rect.x, rect.y, rect.w, rect.h), (front_x, 28.0, 188.0, 282.0));
+                    } else {
+                        let direction = if layer == 1 { 1 } else { -1 };
+                        assert!(matches!(messages.as_slice(), [Message::HeroStep(i)] if *i == direction),
+                            "back click at {pos:?} produced {messages:?}");
+                    }
+                }
+            }
+        }
+    }
+}

@@ -45,6 +45,23 @@ pub enum Icon {
     QrCode,
     Info,
     Alert,
+    // Player HUD (Material Symbols Rounded parity with f:\embyplayer playback_controls.dart)
+    ArrowBack,
+    Replay10,
+    Forward10,
+    SkipPrevious,
+    SkipNext,
+    Episodes,
+    Bookmarks,
+    GraphicEq,
+    SubtitlesOff,
+    VolumeLow,
+    ChevronUp,
+    ChevronDown,
+    MonitorHeart,
+    Storage,
+    FastForward,
+    FastRewind,
 }
 
 impl Icon {
@@ -88,6 +105,23 @@ impl Icon {
             Self::QrCode => r#"<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 14h2v6h-4v-2M14 18h2v2h-2z"/>"#,
             Self::Info => r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>"#,
             Self::Alert => r#"<path d="M12 4 3 19h18z"/><path d="M12 10v4M12 17h.01"/>"#,
+            Self::ArrowBack => r#"<path d="M20 12H4.5"/><path d="m11 5-7 7 7 7"/>"#,
+            // Clockwise / counter-clockwise ring with a left- (replay) or right- (forward) pointing head and "10".
+            Self::Replay10 => r#"<path d="M12 5a7 7 0 1 0 7 7"/><path d="M12 11V5M12 1 7 6l5 5"/><path d="M9.2 11.6l1.2-.7v4.6"/><ellipse cx="13.9" cy="13.3" rx="1.8" ry="2.4"/>"#,
+            Self::Forward10 => r#"<path d="M12 5a7 7 0 1 1-7 7"/><path d="M12 11V5M12 1l5 5-5 5"/><path d="M9.2 11.6l1.2-.7v4.6"/><ellipse cx="13.9" cy="13.3" rx="1.8" ry="2.4"/>"#,
+            Self::SkipPrevious => r#"<path d="M7 5v14"/><path d="M18 6v12l-9-6z"/>"#,
+            Self::SkipNext => r#"<path d="M17 5v14"/><path d="M6 6v12l9-6z"/>"#,
+            Self::Episodes => r#"<path d="M7 4h12a2 2 0 0 1 2 2v11"/><rect x="3" y="7" width="18" height="13" rx="2"/><path d="m10 11 5 2.5-5 2.5z"/>"#,
+            Self::Bookmarks => r#"<path d="M7 3h9a2 2 0 0 1 2 2v13"/><path d="M6 7h11v14l-5.5-3L6 21z"/>"#,
+            Self::GraphicEq => r#"<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>"#,
+            Self::SubtitlesOff => r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 12h3M13 12h4M7 15.5h6"/><path d="M4 4l16 16"/>"#,
+            Self::VolumeLow => r#"<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/>"#,
+            Self::ChevronUp => r#"<path d="m7 14.5 5-5 5 5"/>"#,
+            Self::ChevronDown => r#"<path d="m7 9.5 5 5 5-5"/>"#,
+            Self::MonitorHeart => r#"<rect x="3" y="4" width="18" height="12" rx="1.8"/><path d="M12 16v3M8 20h8"/><path d="M6.5 10h2.5l1.5-3 2.5 6 1.5-3h2.5"/>"#,
+            Self::Storage => r#"<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>"#,
+            Self::FastForward => r#"<path d="M13 6v12l8.5-6zM4 6v12l8.5-6z"/>"#,
+            Self::FastRewind => r#"<path d="M11 18V6l-8.5 6zM20.5 6v12l-8.5-6z"/>"#,
         }
     }
 
@@ -126,6 +160,10 @@ mod tests {
             Icon::Diagnostics, Icon::Audio, Icon::Subtitles, Icon::Speed,
             Icon::History, Icon::Trash, Icon::Plus, Icon::Filter, Icon::Sort,
             Icon::SelectAll, Icon::QrCode, Icon::Info, Icon::Alert,
+            Icon::ArrowBack, Icon::Replay10, Icon::Forward10, Icon::SkipPrevious,
+            Icon::SkipNext, Icon::Episodes, Icon::Bookmarks, Icon::GraphicEq,
+            Icon::SubtitlesOff, Icon::VolumeLow, Icon::ChevronUp, Icon::ChevronDown,
+            Icon::MonitorHeart, Icon::Storage, Icon::FastForward, Icon::FastRewind,
         ];
         for ic in icons {
             let s = String::from_utf8(ic.svg_bytes()).unwrap();

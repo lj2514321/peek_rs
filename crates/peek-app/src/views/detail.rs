@@ -780,6 +780,7 @@ fn build_episodes_section<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             format!("{dur_txt} · {excerpt}")
         };
 
+        let follow_t = s.motion.card_follow_t(&ep.id);
         let card = button(
             column![
                 thumb,
@@ -808,20 +809,16 @@ fn build_episodes_section<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         )
         .on_press(Message::TriggerPlayPlaceholder(ep.clone()))
         .padding(4)
-        .style(move |_, status| {
-            let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        .style(move |_, _status| {
+            // Trailing hover progress: the fill glides in behind the scale instead of snapping.
+            let t = follow_t.clamp(0.0, 1.0);
             button::Style {
-                background: Some(Background::Color(if hov {
-                    p.tonal_surface_elevated
-                } else {
-                    Color::TRANSPARENT
+                background: Some(Background::Color(Color {
+                    a: p.tonal_surface_elevated.a * t,
+                    ..p.tonal_surface_elevated
                 })),
                 border: Border {
-                    color: if hov {
-                        Color { a: 0.55, ..p.accent }
-                    } else {
-                        Color::TRANSPARENT
-                    },
+                    color: Color { a: 0.55 * t, ..p.accent },
                     width: 1.0,
                     radius: RADIUS_CARD.into(),
                 },
@@ -1311,6 +1308,7 @@ fn build_cast_section<'a>(s: &ViewState<'a>, item: &'a MediaItem) -> Element<'a,
             ..Default::default()
         };
 
+        let follow_t = s.motion.card_follow_t(&person.id);
         let card = button(
             column![
                 container(portrait).style(move |_| iced::widget::container::Style {
@@ -1346,20 +1344,16 @@ fn build_cast_section<'a>(s: &ViewState<'a>, item: &'a MediaItem) -> Element<'a,
         )
         .on_press(Message::OpenPersonWorks(as_item))
         .padding(4)
-        .style(move |_, status| {
-            let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        .style(move |_, _status| {
+            // Trailing hover progress: the fill glides in behind the scale instead of snapping.
+            let t = follow_t.clamp(0.0, 1.0);
             button::Style {
-                background: Some(Background::Color(if hov {
-                    p.tonal_surface_elevated
-                } else {
-                    Color::TRANSPARENT
+                background: Some(Background::Color(Color {
+                    a: p.tonal_surface_elevated.a * t,
+                    ..p.tonal_surface_elevated
                 })),
                 border: Border {
-                    color: if hov {
-                        Color { a: 0.55, ..p.accent }
-                    } else {
-                        Color::TRANSPARENT
-                    },
+                    color: Color { a: 0.55 * t, ..p.accent },
                     width: 1.0,
                     radius: RADIUS_CARD.into(),
                 },
@@ -1637,6 +1631,7 @@ mod tests {
                 auth_error: None,
                 auth_busy: false,
                 home_loading: false,
+                daily: &crate::recommendations::DailyPicks::default(),
                 resume_items: &[],
                 home_shelves: &[],
                 library_views: &[],
@@ -1699,9 +1694,15 @@ mod tests {
                 player_show_diag: false,
                 player_diag_text: "",
                 player_tracks: &[],
+                player_chapters: &[],
+                player_hover_ms: None,
+                player_buffered_ms: 0,
+                player_method: None,
                 player_popover: crate::messages::PlayerPopover::None,
                 player_fullscreen: false,
-                player_hud_opacity: 1.0,
+                player_hud_t: 1.0,
+                player_hud_slide: 0.0,
+                player_loading_stage: None,
                 player_error: None,
                 player_episodes: &[],
                 video_frame: &frame,

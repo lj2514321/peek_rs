@@ -205,10 +205,28 @@ impl PeekStorage {
         Ok(count.max(0) as usize)
     }
 
+    pub fn local_day(&self) -> Result<String, StorageError> {
+        Ok(self.conn.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?)
+    }
+
+    // Keep only the latest ordered IDs per account. Titles, artwork and user
+    // data are fetched with the current session, including after a restart.
+    pub fn daily_picks(&self, profile: &str) -> Result<Option<(String, Vec<String>)>, StorageError> {
+        let Some(row) = self.cache_get(&format!("daily-picks/{profile}"))? else {
+            return Ok(None);
+        };
+        Ok(Some((row.stored_at, serde_json::from_str(&row.payload_json)?)))
+    }
+
+    pub fn save_daily_picks(&self, profile: &str, day: &str, ids: &[&str]) -> Result<(), StorageError> {
+        self.cache_put(&format!("daily-picks/{profile}"), day, &serde_json::to_string(ids)?)
+    }
+
     pub fn cache_clear(&self, preserve_recommendations: bool) -> Result<(), StorageError> {
         if preserve_recommendations {
             self.conn.execute(
-                "DELETE FROM media_cache WHERE cache_key NOT LIKE '%/Items/Suggestions?%' AND cache_key NOT LIKE '%SortBy=Random%'",
+                "DELETE FROM media_cache WHERE cache_key NOT LIKE 'daily-picks/%'
+                 AND cache_key NOT LIKE '%/Items/Suggestions?%' AND cache_key NOT LIKE '%SortBy=Random%'",
                 [],
             )?;
         } else {

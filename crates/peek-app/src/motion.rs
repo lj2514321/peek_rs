@@ -1,9 +1,9 @@
-//! Zero-rest-cost spring physics, dock drag-to-scrub, dome page transition,
-//! Option 2 dock retraction, and Scheme A shared poster flight state.
+//! Zero-rest-cost spring physics, fluid card hover glide (`Glide`), dock drag-to-scrub,
+//! dome page transition, Option 2 dock retraction, and Scheme A shared poster flight state.
 //! Mirrors `PeekSprings`, `HomeShellFloatingDock`, and `PeekAnchorMorphTransition`.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::widget::image::Handle;
 use crate::dock::{COUNT, DockLayout};
@@ -222,6 +222,108 @@ impl SpringAxis {
     }
 }
 
+/// Critically damped, overshoot-free follower (`SmoothDamp`).
+/// Velocity is carried across retargets, so an interrupted glide continues from its
+/// current motion instead of restarting from rest — the "fluid" counterpart to `SpringAxis`.
+#[derive(Debug, Clone, Copy)]
+pub struct Glide {
+    pub value: f32,
+    pub velocity: f32,
+    pub target: f32,
+    /// Seconds the glide is tuned to converge over (set per retarget: quick in, lazy out).
+    pub smooth_time: f32,
+}
+
+impl Glide {
+    /// Card hover: scale glides in quickly and settles with a long viscous tail.
+    pub const HOVER_IN: f32 = 0.22;
+    /// Card hover release drifts back slower than it arrived.
+    pub const HOVER_OUT: f32 = 0.42;
+    /// Shadow / stroke / quick-play trail the scale by this much (layered follow-through).
+    pub const FOLLOW: f32 = 0.12;
+    /// Press sinks fast; release floats back up without a bounce.
+    pub const PRESS_IN: f32 = 0.09;
+    pub const PRESS_OUT: f32 = 0.34;
+
+    /// Pointer speed (px/s) to initial hover velocity; a fast sweep carries momentum in.
+    pub const MOMENTUM_GAIN: f32 = 0.0015;
+    pub const MOMENTUM_MAX: f32 = 4.0;
+    /// Cursor samples older than this no longer count as motion.
+    pub const CURSOR_STALE: Duration = Duration::from_millis(80);
+
+    pub fn new(initial: f32) -> Self {
+        Self {
+            value: initial,
+            velocity: 0.0,
+            target: initial,
+            smooth_time: Self::HOVER_IN,
+        }
+    }
+
+    pub fn retarget(&mut self, target: f32, smooth_time: f32) {
+        self.target = target;
+        self.smooth_time = smooth_time;
+    }
+
+    pub fn is_settled(&self) -> bool {
+        (self.value - self.target).abs() < 0.008 && self.velocity.abs() < 0.06
+    }
+
+    /// Advance by `dt` seconds; returns `true` while still moving.
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let dt = dt.clamp(0.0, 0.05);
+        if self.is_settled() {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
+        if dt <= 0.0 {
+            return true;
+        }
+        // Sub-step stiff glides so the cubic `exp` approximation stays overshoot-free.
+        let omega = 2.0 / self.smooth_time.max(0.02);
+        let steps = ((omega * dt / 0.5).ceil() as usize).clamp(1, 8);
+        let sub = dt / steps as f32;
+        for _ in 0..steps {
+            let x = omega * sub;
+            let exp = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x);
+            let change = self.value - self.target;
+            let temp = (self.velocity + omega * change) * sub;
+            self.velocity = (self.velocity - omega * temp) * exp;
+            self.value = self.target + (change + temp) * exp;
+        }
+        if self.is_settled() {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
+        true
+    }
+}
+
+/// Fluid card hover: the scale leads on `hover`, the shadow / stroke / quick-play layer
+/// trail it on `follow`, and `press` sinks in fast then floats back up without a bounce.
+#[derive(Debug, Clone, Copy)]
+pub struct CardGlide {
+    pub hover: Glide,
+    pub follow: Glide,
+    pub press: Glide,
+}
+
+impl CardGlide {
+    fn new() -> Self {
+        Self {
+            hover: Glide::new(0.0),
+            follow: Glide::new(0.0),
+            press: Glide::new(0.0),
+        }
+    }
+
+    fn is_settled(&self) -> bool {
+        self.hover.is_settled() && self.follow.is_settled() && self.press.is_settled()
+    }
+}
+
 /// Logical rect `(x, y, w, h)` for shared poster flight geometry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FRect {
@@ -330,11 +432,22 @@ fn cubic_ease(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u
 }
 
+#[derive(Debug, Clone)]
+pub struct HeroTurn {
+    pub progress: f32,
+    pub direction: i8,
+    pub outgoing: Option<Handle>,
+    pub trailing: Option<Handle>,
+    pub replacement: bool,
+}
+
 /// Complete live animation state for `PeekApp`.
 /// Whenever `is_active()` returns `false`, no animation timer runs (0% idle CPU/GPU cost).
 #[derive(Debug, Clone)]
 pub struct MotionState {
     pub last_tick: Instant,
+    pub hero_turn: Option<HeroTurn>,
+    pub queued_hero_step: i8,
 
     // Floating dock traveling droplet lens (`ω=14, ζ=0.75`) + drag-to-scrub.
     pub dock_zoom: [SpringAxis; COUNT],
@@ -350,6 +463,8 @@ pub struct MotionState {
 
     // Option 2 dock micro-stagger retraction (`0.0` visible, `1.0` sunk out of view).
     pub dock_retract: SpringAxis,
+    // Symmetric top bar avoidance & return during window/detail open-close transitions.
+    pub top_bar_retract: SpringAxis,
 
     // Page liquid dome transition (`liquid_dome_transition.wgsl` on real old/new pages).
     pub dome_active: bool,
@@ -366,12 +481,11 @@ pub struct MotionState {
     // Scheme A shared poster flight.
     pub poster_flight: Option<PosterFlight>,
 
-    // Lightweight card hover feedback, skeleton breathing phase & live cursor position.
+    // Lightweight card hover feedback (fluid glide + follow), skeleton breathing phase & live cursor position.
     pub hovered_card: Option<String>,
     pub pending_hovered_card: Option<String>,
     pub pressed_card: Option<String>,
-    pub card_hover_springs: HashMap<String, SpringAxis>,
-    pub card_press_springs: HashMap<String, SpringAxis>,
+    pub card_glides: HashMap<String, CardGlide>,
 
     // Continuous elastic scroll springs & hover-revealed floating rail arrows.
     pub main_scroll: ScrollSpring,
@@ -380,6 +494,9 @@ pub struct MotionState {
     pub rail_hover_alpha: HashMap<&'static str, SpringAxis>,
 
     pub cursor_pos: [f32; 2],
+    /// Smoothed pointer velocity (px/s) feeding card hover momentum.
+    pub cursor_vel: [f32; 2],
+    cursor_moved_at: Option<Instant>,
     pub skeleton_phase: f32,
 }
 
@@ -388,6 +505,8 @@ impl MotionState {
         Self {
             last_tick: Instant::now(),
             // Magic UI spring: mass=0.1, stiffness=150, damping=12 => ω=√(k/m)=38.73, ζ=c/(2√(km))=1.55.
+            hero_turn: None,
+            queued_hero_step: 0,
             dock_zoom: [SpringAxis::new(0.0, 38.73, 1.55); COUNT],
             dock_lens_slot: SpringAxis::new(0.0, 17.0, 0.82),
             dock_lens_lift: 0.0,
@@ -399,6 +518,7 @@ impl MotionState {
             dock_scrubbing: false,
             dock_scrub_slot: None,
             dock_retract: SpringAxis::new(0.0, 12.5, 0.90),
+            top_bar_retract: SpringAxis::new(0.0, 13.5, 0.90),
             dome_active: false,
             dome_progress: 1.0,
             dome_duration_s: 0.48,
@@ -413,13 +533,14 @@ impl MotionState {
             hovered_card: None,
             pending_hovered_card: None,
             pressed_card: None,
-            card_hover_springs: HashMap::new(),
-            card_press_springs: HashMap::new(),
+            card_glides: HashMap::new(),
             main_scroll: ScrollSpring::default(),
             rail_springs: HashMap::new(),
             rail_hover_id: None,
             rail_hover_alpha: HashMap::new(),
             cursor_pos: [640.0, 400.0],
+            cursor_vel: [0.0, 0.0],
+            cursor_moved_at: None,
             skeleton_phase: 0.0,
         }
     }
@@ -430,34 +551,72 @@ impl MotionState {
 
     pub fn is_active(&self) -> bool {
         self.is_scroll_active()
+            || self.hero_turn.is_some()
             || self.dock_scrubbing
             || self.dock_zoom.iter().any(|spring| !spring.is_settled())
             || !self.dock_lens_slot.is_settled()
             || !self.dock_retract.is_settled()
+            || !self.top_bar_retract.is_settled()
             || self.dock_lens_lift > 0.008
             || self.dock_glow > 0.008
             || self.dock_light > 0.008
             || self.dome_active
             || self.poster_flight.as_ref().is_some_and(|f| f.active)
             || self.rail_hover_alpha.values().any(|s| !s.is_settled())
-            || self.card_hover_springs.values().any(|s| !s.is_settled())
-            || self.card_press_springs.values().any(|s| !s.is_settled())
+            || self.card_glides.values().any(|g| !g.is_settled())
             || color_dist(self.cur_glow_a, self.target_glow_a) > 0.004
             || color_dist(self.cur_glow_b, self.target_glow_b) > 0.004
     }
 
+    /// Leading card hover progress (drives the center-anchored scale).
     pub fn card_hover_t(&self, id: &str) -> f32 {
-        self.card_hover_springs
+        self.card_glides
             .get(id)
-            .map(|s| s.value.clamp(0.0, 1.0))
+            .map(|g| g.hover.value.clamp(0.0, 1.0))
+            .unwrap_or(0.0)
+    }
+
+    /// Trailing card hover progress (shadow, stroke, title tint, quick-play layer).
+    pub fn card_follow_t(&self, id: &str) -> f32 {
+        self.card_glides
+            .get(id)
+            .map(|g| g.follow.value.clamp(0.0, 1.0))
             .unwrap_or(0.0)
     }
 
     pub fn card_press_t(&self, id: &str) -> f32 {
-        self.card_press_springs
+        self.card_glides
             .get(id)
-            .map(|s| s.value.clamp(0.0, 1.0))
+            .map(|g| g.press.value.clamp(0.0, 1.0))
             .unwrap_or(0.0)
+    }
+
+    /// Live pointer position plus smoothed velocity for hover momentum.
+    pub fn set_cursor_pos(&mut self, pos: [f32; 2], now: Instant) {
+        if let Some(prev_at) = self.cursor_moved_at {
+            let dt = now.duration_since(prev_at).as_secs_f32();
+            if dt > 0.0 {
+                let raw = [(pos[0] - self.cursor_pos[0]) / dt, (pos[1] - self.cursor_pos[1]) / dt];
+                let a = 1.0 - (-dt / 0.025).exp();
+                for i in 0..2 {
+                    self.cursor_vel[i] += (raw[i] - self.cursor_vel[i]) * a;
+                }
+            }
+        }
+        self.cursor_pos = pos;
+        self.cursor_moved_at = Some(now);
+    }
+
+    /// Pointer speed (px/s) if the last sample is fresh, else `0.0`.
+    pub fn cursor_speed(&self, now: Instant) -> f32 {
+        let fresh = self
+            .cursor_moved_at
+            .is_none_or(|at| now.duration_since(at) <= Glide::CURSOR_STALE);
+        if fresh {
+            self.cursor_vel[0].hypot(self.cursor_vel[1])
+        } else {
+            0.0
+        }
     }
 
     pub fn rail_hover_t(&self, rail_id: &'static str) -> f32 {
@@ -475,9 +634,11 @@ impl MotionState {
     }
 
     pub fn set_card_hovered(&mut self, id: Option<String>) {
+        // A fast sweep carries its momentum into (or out of) the hover; a slow approach glides from rest.
+        let speed = self.cursor_speed(Instant::now());
         if self.is_scroll_active() {
             if let Some(prev) = self.hovered_card.take() {
-                self.set_card_hover_target(prev, 0.0);
+                self.retarget_card_hover(prev, 0.0, speed);
             }
             self.pending_hovered_card = id;
             return;
@@ -487,20 +648,31 @@ impl MotionState {
             return;
         }
         if let Some(prev) = self.hovered_card.take() {
-            self.set_card_hover_target(prev, 0.0);
+            self.retarget_card_hover(prev, 0.0, speed);
         }
         if let Some(next) = id {
-            self.set_card_hover_target(next.clone(), 1.0);
+            self.retarget_card_hover(next.clone(), 1.0, speed);
             self.hovered_card = Some(next);
         }
     }
 
-    fn set_card_hover_target(&mut self, id: String, target: f32) {
+    fn retarget_card_hover(&mut self, id: String, target: f32, pointer_speed: f32) {
         self.wake();
-        self.card_hover_springs
-            .entry(id)
-            .or_insert_with(|| SpringAxis::new(0.0, 22.0, 0.88))
-            .set_target(target);
+        let glide = self.card_glides.entry(id).or_insert_with(CardGlide::new);
+        let smooth_time = if target > 0.5 {
+            Glide::HOVER_IN
+        } else {
+            Glide::HOVER_OUT
+        };
+        let distance = (target - glide.hover.value).abs();
+        glide.hover.retarget(target, smooth_time);
+        // Keep the seeded speed below what critical damping can absorb, so it never overshoots.
+        let momentum = (pointer_speed * Glide::MOMENTUM_GAIN)
+            .clamp(0.0, Glide::MOMENTUM_MAX)
+            .min(0.85 * 2.0 / smooth_time * distance);
+        glide.hover.velocity += momentum.copysign(target - glide.hover.value);
+        // Entering fast pulls the follower along too, so the layers stay visibly connected.
+        glide.follow.velocity += 0.5 * momentum.copysign(target - glide.hover.value);
     }
 
     pub fn set_card_pressed(&mut self, id: Option<String>) {
@@ -509,17 +681,19 @@ impl MotionState {
         }
         if let Some(prev) = self.pressed_card.take() {
             self.wake();
-            self.card_press_springs
+            self.card_glides
                 .entry(prev)
-                .or_insert_with(|| SpringAxis::new(0.0, 30.0, 0.90))
-                .set_target(0.0);
+                .or_insert_with(CardGlide::new)
+                .press
+                .retarget(0.0, Glide::PRESS_OUT);
         }
         if let Some(next) = id {
             self.wake();
-            self.card_press_springs
+            self.card_glides
                 .entry(next.clone())
-                .or_insert_with(|| SpringAxis::new(0.0, 30.0, 0.90))
-                .set_target(1.0);
+                .or_insert_with(CardGlide::new)
+                .press
+                .retarget(1.0, Glide::PRESS_IN);
             self.pressed_card = Some(next);
         }
     }
@@ -556,7 +730,7 @@ impl MotionState {
         // Defer card hover while scrolling to prevent stationary-cursor flicker.
         if let Some(prev) = self.hovered_card.take() {
             self.pending_hovered_card = Some(prev.clone());
-            self.set_card_hover_target(prev, 0.0);
+            self.retarget_card_hover(prev, 0.0, 0.0);
         }
         match axis {
             ScrollAxis::Vertical => {
@@ -580,11 +754,29 @@ impl MotionState {
             .scroll_by_smooth(delta_x, max_extent, RAIL_OVERSCROLL_MAX);
     }
 
+    pub fn start_hero_turn(&mut self, turn: HeroTurn) {
+        self.wake();
+        self.hero_turn = Some(turn);
+        self.queued_hero_step = 0;
+    }
+
     pub fn dock_layout(&self, window: iced::Size, compact: bool) -> DockLayout {
         DockLayout::new(window, compact, self.dock_zoom.map(|s| s.value), self.dock_retract.value)
     }
 
-    pub fn set_dock_zoom(&mut self, targets: [f32; COUNT]) {
+    /// A collapsing spring still has a nonzero value after focus loss. Only
+    /// live targets or an active drag should resample the last cursor position.
+    pub fn dock_needs_tracking(&self) -> bool {
+        self.dock_scrubbing || self.dock_zoom.iter().any(|s| s.target > 0.0)
+    }
+
+    pub fn update_dock_pointer(&mut self, window: iced::Size, compact: bool) {
+        let layout = self.dock_layout(window, compact);
+        self.update_dock_scrub(&layout, self.cursor_pos[0]);
+        self.set_dock_zoom(layout.magnification(self.cursor_pos, self.dock_scrubbing));
+    }
+
+    fn set_dock_zoom(&mut self, targets: [f32; COUNT]) {
         if self.dock_zoom.iter().zip(targets).any(|(s, t)| s.target != t) {
             self.wake();
             for (spring, target) in self.dock_zoom.iter_mut().zip(targets) {
@@ -603,7 +795,7 @@ impl MotionState {
         self.dock_press_origin_x = Some(window_x);
     }
 
-    pub fn update_dock_scrub(&mut self, layout: &DockLayout, window_x: f32) {
+    fn update_dock_scrub(&mut self, layout: &DockLayout, window_x: f32) {
         if !self.dock_scrubbing {
             let Some(origin_x) = self.dock_press_origin_x else {
                 return;
@@ -615,7 +807,7 @@ impl MotionState {
             self.dock_scrubbing = true;
         }
         let slot = layout.slot_at(window_x);
-        self.dock_scrub_slot = Some(slot.round() as usize);
+        self.dock_scrub_slot = Some(layout.scrub_index(window_x));
         self.dock_lens_slot.value = slot;
         self.dock_lens_slot.velocity = 0.0;
         self.dock_lens_slot.set_target(slot);
@@ -660,6 +852,7 @@ impl MotionState {
         self.dock_light = 0.55;
         self.dock_glow_slot = self.dock_active_slot as f32;
         self.dock_retract.set_target(0.0);
+        self.top_bar_retract.set_target(0.0);
 
         self.target_glow_a = glow_a;
         self.target_glow_b = glow_b;
@@ -714,8 +907,9 @@ impl MotionState {
             raw: 0.0,
             duration_s: 0.66,
         });
-        // Option 2 micro-stagger: retract floating bottom dock smoothly.
+        // Option 2 micro-stagger: retract floating bottom dock and top bar smoothly.
         self.dock_retract.set_target(1.0);
+        self.top_bar_retract.set_target(1.0);
 
         self.target_glow_a = glow_a;
         self.target_glow_b = glow_b;
@@ -754,10 +948,11 @@ impl MotionState {
                 (c[0] / win_w.max(1.0)).clamp(0.05, 0.95),
                 (c[1] / win_h.max(1.0)).clamp(0.05, 0.95),
             ];
-            // Wait until `raw <= 0.14` to bring the dock back (Option 2 micro-stagger!).
+            // Wait until `raw <= 0.14` to bring the dock and top bar back (Option 2 micro-stagger!).
             if returning_to_tab {
                 self.dock_retract.set_target(1.0);
             }
+            self.top_bar_retract.set_target(1.0);
             self.poster_flight = Some(flight);
             return true;
         }
@@ -765,6 +960,7 @@ impl MotionState {
         if returning_to_tab {
             self.dock_retract.set_target(0.0);
         }
+        self.top_bar_retract.set_target(1.0);
         self.dome_active = true;
         self.dome_progress = 0.0;
         self.dome_duration_s = 0.44;
@@ -780,6 +976,7 @@ impl MotionState {
         self.target_glow_a = glow_a;
         self.target_glow_b = glow_b;
         self.dock_retract.set_target(if retract_dock { 1.0 } else { 0.0 });
+        self.top_bar_retract.set_target(1.0);
         self.dome_active = true;
         self.dome_progress = 0.0;
         self.dome_duration_s = 0.50;
@@ -810,6 +1007,13 @@ impl MotionState {
     pub fn tick(&mut self, now: Instant, on_tab_page: bool) -> Vec<(&'static str, ScrollAxis, f32)> {
         let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.001, 0.05);
         self.last_tick = now;
+        if let Some(turn) = &mut self.hero_turn {
+            let duration = if self.queued_hero_step == 0 { 0.56 } else { 0.32 };
+            turn.progress += dt / duration;
+            if turn.progress >= 1.0 {
+                self.hero_turn = None;
+            }
+        }
 
         let was_scrolling = self.is_scroll_active();
         let mut scroll_updates = Vec::new();
@@ -823,7 +1027,7 @@ impl MotionState {
         }
         if was_scrolling && !self.is_scroll_active() {
             if let Some(pending) = self.pending_hovered_card.take() {
-                self.set_card_hover_target(pending.clone(), 1.0);
+                self.retarget_card_hover(pending.clone(), 1.0, 0.0);
                 self.hovered_card = Some(pending);
             }
         }
@@ -834,23 +1038,23 @@ impl MotionState {
         self.rail_hover_alpha
             .retain(|_, s| s.target > 0.0 || !s.is_settled());
 
-        for spring in self.card_hover_springs.values_mut() {
-            spring.tick(dt);
+        // The follower tracks the leader's live value, so shadow / stroke trail the scale
+        // instead of arriving in lockstep (layered follow-through).
+        for glide in self.card_glides.values_mut() {
+            glide.follow.retarget(glide.hover.value, Glide::FOLLOW);
+            glide.hover.tick(dt);
+            glide.follow.tick(dt);
+            glide.press.tick(dt);
         }
-        self.card_hover_springs
-            .retain(|_, s| s.target > 0.0 || !s.is_settled());
-
-        for spring in self.card_press_springs.values_mut() {
-            spring.tick(dt);
-        }
-        self.card_press_springs
-            .retain(|_, s| s.target > 0.0 || !s.is_settled());
+        self.card_glides
+            .retain(|_, g| g.hover.target > 0.0 || !g.is_settled());
 
         for spring in &mut self.dock_zoom {
             spring.tick(dt);
         }
         self.dock_lens_slot.tick(dt);
         self.dock_retract.tick(dt);
+        self.top_bar_retract.tick(dt);
 
         if !self.dock_scrubbing {
             self.dock_glow *= (-5.5 * dt).exp();
@@ -869,8 +1073,14 @@ impl MotionState {
 
         if self.dome_active {
             self.dome_progress = (self.dome_progress + dt / self.dome_duration_s).min(1.0);
+            if self.dome_is_radial && self.dome_direction > 0.0 && self.dome_progress >= 0.65 && self.poster_flight.is_none() {
+                self.top_bar_retract.set_target(0.0);
+            }
             if self.dome_progress >= 1.0 {
                 self.dome_active = false;
+                if self.poster_flight.as_ref().is_none_or(|f| !f.active) {
+                    self.top_bar_retract.set_target(0.0);
+                }
             }
         }
 
@@ -878,15 +1088,21 @@ impl MotionState {
             if flight.active {
                 if flight.reverse_from.is_some() {
                     flight.raw = (flight.raw - dt / flight.duration_s).max(0.0);
-                    // Option 2 micro-stagger: release dock back into view at raw <= 0.14 (~430ms).
-                    if on_tab_page && flight.raw <= 0.14 {
-                        self.dock_retract.set_target(0.0);
+                    // Option 2 micro-stagger: release dock and top bar back into view at raw <= 0.14 (~430ms).
+                    if flight.raw <= 0.14 {
+                        if on_tab_page {
+                            self.dock_retract.set_target(0.0);
+                        }
+                        self.top_bar_retract.set_target(0.0);
                     }
                     if flight.raw <= 0.0 {
                         flight.active = false;
                     }
                 } else {
                     flight.raw = (flight.raw + dt / flight.duration_s).min(1.0);
+                    if flight.raw >= 0.72 {
+                        self.top_bar_retract.set_target(0.0);
+                    }
                     if flight.raw >= 1.0 {
                         flight.active = false;
                     }
@@ -1107,13 +1323,13 @@ mod tests {
         let window = iced::Size::new(1280.0, 800.0);
         let mut m = MotionState::new([0.0; 3], [0.0; 3]);
         let rest = m.dock_layout(window, false);
-        let pointer = [rest.bounds.x + rest.centers[2], rest.bounds.center_y()];
+        m.cursor_pos = [rest.bounds.x + rest.centers[2], rest.bounds.center_y()];
         let frame = std::time::Duration::from_millis(16);
         for _ in 0..80 {
-            let layout = m.dock_layout(window, false);
-            m.set_dock_zoom(layout.magnification(pointer, false));
+            m.update_dock_pointer(window, false);
             m.tick(m.last_tick + frame, true);
-            assert!((layout.bounds.center_x() - window.width * 0.5).abs() < 0.001);
+            let center = m.dock_layout(window, false).bounds.center_x();
+            assert!((center - window.width * 0.5).abs() < 0.001);
         }
         let zoom = m.dock_layout(window, false);
         assert!(zoom.widths[2] > zoom.bar_height, "peak circle must bloom past glass bar");
@@ -1125,6 +1341,7 @@ mod tests {
         assert!(m.is_active());
         for _ in 0..80 {
             m.tick(m.last_tick + frame, true);
+            assert!(!m.dock_needs_tracking(), "stale cursor would restart hover after focus loss");
         }
         assert_eq!(m.dock_layout(window, false).bounds, rest.bounds);
         assert!(!m.is_active());
@@ -1144,6 +1361,44 @@ mod tests {
         }
         assert!(s.is_settled());
         assert!((s.value - 1.0).abs() < 0.002);
+    }
+
+    #[test]
+    fn dock_scrub_respects_both_edges_of_each_magnified_button() {
+        let window = iced::Size::new(1280.0, 800.0);
+        for compact in [false, true] {
+            for i in 0..COUNT {
+                let mut zoom = [0.0; COUNT];
+                zoom[i] = 1.0;
+                let layout = DockLayout::new(window, compact, zoom, 0.0);
+                let center = layout.bounds.x + layout.centers[i];
+                for side in [-1.0, 1.0] {
+                    let mut m = MotionState::new([0.0; 3], [0.0; 3]);
+                    m.begin_dock_press(center);
+                    let x = center + side * (layout.widths[i] * 0.5 - 0.2);
+                    m.update_dock_scrub(&layout, x);
+                    let lens_x = layout.sample(&layout.centers, m.dock_lens_slot.value);
+                    let clamped = (x - layout.bounds.x).clamp(layout.centers[0], layout.centers[COUNT - 1]);
+                    assert!((lens_x - clamped).abs() < 0.001);
+                    assert_eq!(m.finish_dock_scrub(true), Some(i));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dock_diagonal_drag_keeps_zoom_from_the_first_frame_until_release() {
+        let window = iced::Size::new(800.0, 600.0);
+        let mut m = MotionState::new([0.0; 3], [0.0; 3]);
+        let layout = m.dock_layout(window, false);
+        let x = layout.bounds.x + layout.centers[1];
+        m.begin_dock_press(x);
+        m.cursor_pos = [x + 6.0, layout.bounds.y - 4.0];
+        m.update_dock_pointer(window, false);
+        assert!(m.dock_zoom[1].target > 0.99);
+        assert_eq!(m.finish_dock_scrub(true), Some(1));
+        m.update_dock_pointer(window, false);
+        assert!(!m.dock_needs_tracking());
     }
 
     #[test]
@@ -1246,5 +1501,124 @@ mod tests {
         assert!(!m.is_scroll_active());
         assert_eq!(m.hovered_card.as_deref(), Some("card-42"));
         assert!(m.card_hover_t("card-42") > 0.95);
+    }
+
+    fn tick_frames(m: &mut MotionState, frames: usize, ms: u64) {
+        let frame = std::time::Duration::from_millis(ms);
+        for _ in 0..frames {
+            m.tick(m.last_tick + frame, true);
+        }
+    }
+
+    #[test]
+    fn card_hover_glides_without_overshoot_and_follow_trails() {
+        let mut m = MotionState::new([0.0; 3], [0.0; 3]);
+        m.set_card_hovered(Some("card-7".into()));
+        let mut prev = 0.0;
+        let mut lag_seen = false;
+        for _ in 0..60 {
+            tick_frames(&mut m, 1, 16);
+            let (t, f) = (m.card_hover_t("card-7"), m.card_follow_t("card-7"));
+            assert!(t <= 1.0, "hover glide must never overshoot: {t}");
+            assert!(t + 1e-4 >= prev, "hover glide must be monotonic: {t} after {prev}");
+            assert!(f <= t + 1e-4, "follower must trail the leading scale: {f} vs {t}");
+            if (0.3..0.9).contains(&t) && f < t - 0.08 {
+                lag_seen = true;
+            }
+            prev = t;
+        }
+        assert!(lag_seen, "shadow / stroke should visibly trail the scale");
+        assert!((m.card_hover_t("card-7") - 1.0).abs() < 0.01);
+        assert!((m.card_follow_t("card-7") - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn card_release_is_lazy_and_never_bounces() {
+        let mut m = MotionState::new([0.0; 3], [0.0; 3]);
+        m.set_card_hovered(Some("card-1".into()));
+        tick_frames(&mut m, 60, 16);
+        m.set_card_hovered(None);
+        let mut prev = 1.0;
+        let mut still_lifted_at = 0;
+        for i in 0..150 {
+            tick_frames(&mut m, 1, 16);
+            let t = m.card_hover_t("card-1");
+            assert!((0.0..=1.0).contains(&t), "release must stay in range: {t}");
+            assert!(t <= prev + 1e-4, "release must be monotonic: {t} after {prev}");
+            prev = t;
+            if t > 0.1 {
+                still_lifted_at = i + 1;
+            }
+        }
+        assert!(m.card_hover_t("card-1") < 0.01);
+        // Lazy viscous out: still visibly lifted well past 0.5s, unlike the bouncy spring it replaces.
+        assert!(still_lifted_at > 30, "release should be slow: {still_lifted_at} frames above 10%");
+    }
+
+    #[test]
+    fn card_press_sinks_fast_and_floats_back_without_bounce() {
+        let mut m = MotionState::new([0.0; 3], [0.0; 3]);
+        m.set_card_hovered(Some("card-1".into()));
+        m.set_card_pressed(Some("card-1".into()));
+        tick_frames(&mut m, 12, 16);
+        assert!(m.card_press_t("card-1") > 0.9, "press sinks in within ~0.2s");
+        tick_frames(&mut m, 30, 16);
+        m.set_card_pressed(None);
+        let mut prev = 1.0;
+        for _ in 0..120 {
+            tick_frames(&mut m, 1, 16);
+            let p = m.card_press_t("card-1");
+            assert!((0.0..=1.0).contains(&p), "release must not bounce: {p}");
+            assert!(p <= prev + 1e-4, "release must be monotonic: {p} after {prev}");
+            prev = p;
+        }
+        assert!(m.card_press_t("card-1") < 0.01);
+        // Releasing mid-sink keeps its velocity (no restart), yet still never bounces past rest.
+        let mut early = MotionState::new([0.0; 3], [0.0; 3]);
+        early.set_card_pressed(Some("card-2".into()));
+        tick_frames(&mut early, 3, 16);
+        early.set_card_pressed(None);
+        for _ in 0..120 {
+            tick_frames(&mut early, 1, 16);
+            assert!((0.0..=1.0).contains(&early.card_press_t("card-2")));
+        }
+        assert!(early.card_press_t("card-2") < 0.01);
+    }
+
+    #[test]
+    fn fast_pointer_sweep_seeds_hover_momentum_without_overshoot() {
+        let mut m = MotionState::new([0.0; 3], [0.0; 3]);
+        m.cursor_vel = [2400.0, 0.0];
+        m.set_card_hovered(Some("card-1".into()));
+        tick_frames(&mut m, 1, 16);
+        let seeded = m.card_hover_t("card-1");
+        let mut from_rest = MotionState::new([0.0; 3], [0.0; 3]);
+        from_rest.set_card_hovered(Some("card-1".into()));
+        tick_frames(&mut from_rest, 1, 16);
+        let rest = from_rest.card_hover_t("card-1");
+        assert!(seeded > rest * 2.0, "sweep should carry momentum in: {seeded} vs {rest}");
+        for _ in 0..60 {
+            tick_frames(&mut m, 1, 16);
+            assert!(m.card_hover_t("card-1") <= 1.0);
+        }
+        assert!((m.card_hover_t("card-1") - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn interrupted_card_hover_keeps_its_velocity() {
+        let mut m = MotionState::new([0.0; 3], [0.0; 3]);
+        m.set_card_hovered(Some("card-1".into()));
+        tick_frames(&mut m, 6, 16);
+        let before = m.card_glides["card-1"].hover.velocity;
+        assert!(before > 0.1, "mid-glide velocity expected: {before}");
+        m.set_card_hovered(None);
+        let after = m.card_glides["card-1"].hover.velocity;
+        assert!((after - before).abs() < 1e-5, "retarget must not reset velocity");
+        let v0 = m.card_hover_t("card-1");
+        tick_frames(&mut m, 1, 16);
+        assert!(
+            m.card_hover_t("card-1") > v0,
+            "momentum carries the lift a little further before turning"
+        );
     }
 }

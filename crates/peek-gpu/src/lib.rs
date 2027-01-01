@@ -12,6 +12,8 @@ use bytemuck::{Pod, Zeroable};
 use iced::widget::shader::{self, Viewport};
 use iced::{Rectangle, Size};
 
+pub mod posters;
+
 pub const LIQUID_GLASS_WGSL: &str = include_str!("../../../assets/shaders/liquid_glass.wgsl");
 pub const LIQUID_DOCK_REFRACT_WGSL: &str =
     include_str!("../../../assets/shaders/liquid_dock_refract.wgsl");
@@ -1731,6 +1733,182 @@ impl shader::Primitive for DetailBackdropPrimitive {
     }
 }
 
+const LOADING_SPINNER_WGSL: &str = r#"
+struct SpinnerUniforms {
+    params: vec4<f32>, // x = phase (radians), y = stroke_px, z = size_px, w = arc_len (radians)
+    color: vec4<f32>,  // rgb = accent, a = opacity
+    track: vec4<f32>,  // rgb = track, a = track opacity
+};
+
+@group(0) @binding(0) var<uniform> u: SpinnerUniforms;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) local_px: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    let c = corners[vid];
+    var out: VsOut;
+    out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    out.local_px = c * u.params.z;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let size = max(u.params.z, 1.0);
+    let half = size * 0.5;
+    let stroke = max(u.params.y, 1.0);
+    let p = in.local_px - vec2<f32>(half, half);
+    let dist = length(p);
+    let radius = half - stroke * 0.5 - 1.0;
+    let ring_d = abs(dist - radius) - stroke * 0.5;
+    let ring_aa = 1.0 - smoothstep(-0.75, 0.75, ring_d);
+    if ring_aa <= 0.001 {
+        return vec4<f32>(0.0);
+    }
+
+    let track_a = ring_aa * u.track.a;
+
+    // Compute angular distance along the sweeping arc behind the head.
+    let ang = atan2(p.y, p.x);
+    let tau = 6.2831853;
+    let rel = fract((u.params.x - ang) / tau) * tau;
+    let arc_len = clamp(u.params.w, 0.4, 5.6);
+
+    // Smooth trailing tail + rounded leading cap.
+    var arc_mask = 0.0;
+    if rel <= arc_len {
+        let t = 1.0 - rel / arc_len;
+        arc_mask = smoothstep(0.0, 0.25, t) * (0.28 + 0.72 * t);
+    }
+    // Rounded cap at leading head (rel near 0).
+    let head_pos = vec2<f32>(cos(u.params.x), sin(u.params.x)) * radius;
+    let head_d = length(p - head_pos) - stroke * 0.5;
+    let head_aa = 1.0 - smoothstep(-0.75, 0.75, head_d);
+    let arc_final = max(ring_aa * arc_mask, head_aa) * u.color.a;
+
+    let col = mix(u.track.rgb * track_a, u.color.rgb * arc_final, clamp(arc_final / max(track_a + arc_final - track_a * arc_final, 0.001), 0.0, 1.0));
+    let out_a = clamp(track_a + arc_final * (1.0 - track_a), 0.0, 1.0);
+    return vec4<f32>(col, out_a);
+}
+"#;
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct LoadingSpinnerUniforms {
+    pub params: [f32; 4],
+    pub color: [f32; 4],
+    pub track: [f32; 4],
+}
+
+/// Smooth GPU-rendered thin-arc cinema loading spinner (`L1`).
+#[derive(Debug, Clone, Copy)]
+pub struct LoadingSpinnerPrimitive {
+    pub phase: f32,
+    pub stroke: f32,
+    pub arc_len: f32,
+    pub color: [f32; 4],
+    pub track: [f32; 4],
+}
+
+pub struct LoadingSpinnerPipeline {
+    pipeline: wgpu::RenderPipeline,
+    buf: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+}
+
+impl shader::Pipeline for LoadingSpinnerPipeline {
+    fn new(
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("peek_loading_spinner"),
+            source: wgpu::ShaderSource::Wgsl(LOADING_SPINNER_WGSL.into()),
+        });
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("peek_loading_spinner_bgl"),
+            entries: &[uniform_entry(0)],
+        });
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("peek_loading_spinner_uniforms"),
+            size: std::mem::size_of::<LoadingSpinnerUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("peek_loading_spinner_bg"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buf.as_entire_binding(),
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("peek_loading_spinner_layout"),
+            bind_group_layouts: &[&bgl],
+            push_constant_ranges: &[],
+        });
+        let pipeline = create_quad_pipeline(
+            device,
+            "peek_loading_spinner_pipeline",
+            &layout,
+            &shader,
+            format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
+        Self {
+            pipeline,
+            buf,
+            bg,
+        }
+    }
+}
+
+impl shader::Primitive for LoadingSpinnerPrimitive {
+    type Pipeline = LoadingSpinnerPipeline;
+
+    fn prepare(
+        &self,
+        pipeline: &mut Self::Pipeline,
+        _device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bounds: &Rectangle,
+        _viewport: &Viewport,
+    ) {
+        let size = bounds.width.min(bounds.height).max(1.0);
+        let u = LoadingSpinnerUniforms {
+            params: [self.phase, self.stroke, size, self.arc_len],
+            color: self.color,
+            track: self.track,
+        };
+        queue.write_buffer(&pipeline.buf, 0, bytemuck::bytes_of(&u));
+    }
+
+    fn draw(
+        &self,
+        pipeline: &Self::Pipeline,
+        render_pass: &mut wgpu::RenderPass<'_>,
+    ) -> bool {
+        render_pass.set_pipeline(&pipeline.pipeline);
+        render_pass.set_bind_group(0, &pipeline.bg, &[]);
+        render_pass.draw(0..6, 0..1);
+        true
+    }
+}
+
 const VIDEO_SURFACE_WGSL: &str = r#"
 struct VideoUniforms {
     dims: vec4<f32>,   // x=view_w, y=view_h, z=video_w, w=video_h
@@ -2286,6 +2464,8 @@ mod tests {
             ("blit.wgsl", BLIT_WGSL),
             ("ambient_backdrop.wgsl", AMBIENT_BACKDROP_WGSL),
             ("detail_backdrop.wgsl", DETAIL_BACKDROP_WGSL),
+            ("loading_spinner.wgsl", LOADING_SPINNER_WGSL),
+            ("poster.wgsl", posters::SOURCE),
             ("video_surface.wgsl", VIDEO_SURFACE_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)

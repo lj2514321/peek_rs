@@ -414,6 +414,65 @@ impl PlaybackBitrate {
             Self::Mbps5 => 5_000_000,
         }
     }
+
+    pub const ALL: [Self; 7] = [
+        Self::Original,
+        Self::Mbps120,
+        Self::Mbps80,
+        Self::Mbps40,
+        Self::Mbps20,
+        Self::Mbps10,
+        Self::Mbps5,
+    ];
+
+    /// Short badge text shown inside the player's method badge (`quality.compactLabel`).
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::Original => "原画",
+            Self::Mbps120 => "120M",
+            Self::Mbps80 => "80M",
+            Self::Mbps40 => "40M",
+            Self::Mbps20 => "20M",
+            Self::Mbps10 => "10M",
+            Self::Mbps5 => "5M",
+        }
+    }
+
+    /// Row label for the quality sheet (`PlaybackQualitySheet`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "原画优先",
+            Self::Mbps120 => "超高画质",
+            Self::Mbps80 => "4K 超清",
+            Self::Mbps40 => "高画质",
+            Self::Mbps20 => "平衡",
+            Self::Mbps10 => "流畅",
+            Self::Mbps5 => "节省流量",
+        }
+    }
+
+    pub fn description(self) -> String {
+        match self {
+            Self::Original => "最高 160 Mbps · 不触发转码".to_string(),
+            other => format!("{} Mbps · 超出部分由服务器转码", other.bits_per_second() / 1_000_000),
+        }
+    }
+}
+
+impl PlaybackMethod {
+    /// Mono badge text in the player top bar (`_MethodBadge.methodLabel`).
+    pub fn badge_label(self) -> &'static str {
+        match self {
+            Self::DirectPlay => "DIRECT PLAY",
+            Self::DirectStream => "DIRECT STREAM",
+            Self::Transcode => "TRANSCODE",
+            Self::LocalFile | Self::LocalStrm => "本地直放",
+        }
+    }
+
+    pub fn is_local(self) -> bool {
+        matches!(self, Self::LocalFile | Self::LocalStrm)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

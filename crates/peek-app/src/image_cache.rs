@@ -14,7 +14,7 @@ use peek_domain::AuthenticatedServer;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-const MAX_MEMORY_IMAGES: usize = 140;
+const MAX_MEMORY_IMAGES: usize = 360;
 const MAX_DISK_IMAGES: usize = 600;
 const MAX_DISK_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
@@ -103,13 +103,14 @@ impl ImageCache {
         key: String,
         handle: Option<Handle>,
         accent: Option<[f32; 3]>,
+        pinned: &HashSet<String>,
     ) -> Vec<String> {
         self.in_flight.remove(&key);
         if let Some(rgb) = accent {
             self.accents.insert(key.clone(), rgb);
         }
         if let Some(h) = handle {
-            self.insert(key, h)
+            self.insert(key, h, pinned)
         } else {
             Vec::new()
         }
@@ -129,14 +130,25 @@ impl ImageCache {
         &self.disk_dir
     }
 
-    fn insert(&mut self, key: String, handle: Handle) -> Vec<String> {
+    fn insert(&mut self, key: String, handle: Handle, pinned: &HashSet<String>) -> Vec<String> {
         self.handles.insert(key.clone(), handle);
         self.touch_lru(&key);
         let mut evicted = Vec::new();
-        while self.lru.len() > MAX_MEMORY_IMAGES {
-            if let Some(oldest) = self.lru.pop_front() {
-                self.handles.remove(&oldest);
-                evicted.push(oldest);
+        if self.lru.len() > MAX_MEMORY_IMAGES {
+            let mut scan = 0usize;
+            let limit = self.lru.len();
+            while self.lru.len() > MAX_MEMORY_IMAGES && scan < limit {
+                let Some(candidate) = self.lru.pop_front() else {
+                    break;
+                };
+                if pinned.contains(&candidate) {
+                    // Keep covers referenced by the current view alive; move to back.
+                    self.lru.push_back(candidate);
+                } else {
+                    self.handles.remove(&candidate);
+                    evicted.push(candidate);
+                }
+                scan += 1;
             }
         }
         evicted

@@ -6,6 +6,7 @@ mod image_cache;
 mod local_library;
 mod messages;
 mod motion;
+mod recommendations;
 mod theme;
 mod toast;
 mod views;
@@ -21,9 +22,9 @@ use iced::widget::image::Handle;
 use iced::{window, Element, Size, Subscription, Task};
 use peek_api::{EmbyClient, SessionExpiryCoordinator};
 use peek_domain::{
-    AuthenticatedServer, DiscoveredServer, LocalMediaLibrary, MediaItem, MediaItemKind,
-    MediaLibraryKindFilter, MediaLibraryQuery, MediaLibrarySort, MediaLibraryStatusFilter,
-    PlaybackMethod, PlaybackPlan, PlaybackSettings, ServerProfile,
+    AuthenticatedServer, DiscoveredServer, LocalMediaLibrary, MediaChapter, MediaItem,
+    MediaItemKind, MediaLibraryKindFilter, MediaLibraryQuery, MediaLibrarySort,
+    MediaLibraryStatusFilter, PlaybackMethod, PlaybackPlan, PlaybackSettings, ServerProfile,
 };
 use peek_mpv::{locate_libmpv, FrameSnapshot, MpvRenderSession, TrackInfo};
 use peek_storage::credentials::{delete_secret, read_secret, token_target_name, write_secret};
@@ -35,10 +36,12 @@ use dock::tab_index;
 use gpu_backend::{select_gpu_backend, BackendChoice};
 use image_cache::{cache_key_for_url, load_image_rgba, prune_default_disk_cache, ImageCache};
 use local_library::LibraryDraft;
-use messages::{LibraryDensity, LibraryShelf, Message, Page, PlayerPopover, Tab};
+use messages::{HomeFeed, LibraryDensity, LibraryShelf, Message, Page, PlayerPopover, Tab};
 use motion::MotionState;
+use recommendations::{DailyPicks, PicksRequest, PicksResult};
 use theme::PeekPalette;
 use toast::Toast;
+use views::player::HudAnim;
 use views::ViewState;
 
 fn main() -> iced::Result {
@@ -105,6 +108,8 @@ struct PeekApp {
 
     // Home
     home_loading: bool,
+    home_generation: u64,
+    daily: DailyPicks,
     resume_items: Vec<MediaItem>,
     home_shelves: Vec<LibraryShelf>,
     library_views: Vec<MediaItem>,
@@ -187,10 +192,22 @@ struct PeekApp {
     player_tracks: Vec<TrackInfo>,
     player_popover: PlayerPopover,
     player_fullscreen: bool,
-    player_hud_opacity: f32,
-    player_hud_active_at: Instant,
+    /// Eased show/hide progress (`240ms` in / `160ms` out) plus the 3s auto-hide countdown.
+    player_hud: HudAnim,
+    player_loading_stage: Option<String>,
     player_error: Option<String>,
     player_last_click: Option<Instant>,
+    /// Timestamp under the pointer on the timeline (hover bubble).
+    player_hover_ms: Option<u64>,
+    player_chapters: Vec<MediaChapter>,
+    /// Demuxer buffer head in ms (secondary timeline track).
+    player_buffered_ms: u64,
+    /// Delivery method of the active plan (drives the top-bar method / local badge).
+    player_method: Option<PlaybackMethod>,
+    /// Top-bar press bookkeeping: double-click toggles maximize, and that second click must not
+    /// also start a window drag.
+    player_topbar_last_press: Option<Instant>,
+    player_topbar_suppress_drag: bool,
     last_progress_report: Instant,
     audio_session: Option<ProcessAudioSession>,
     smtc: Option<SmtcSession>,
@@ -304,6 +321,8 @@ impl PeekApp {
             auth_error: None,
             auth_busy: false,
             home_loading: false,
+            home_generation: 0,
+            daily: DailyPicks::default(),
             resume_items: Vec::new(),
             home_shelves: Vec::new(),
             library_views: Vec::new(),
@@ -372,10 +391,16 @@ impl PeekApp {
             player_tracks: Vec::new(),
             player_popover: PlayerPopover::None,
             player_fullscreen: false,
-            player_hud_opacity: 1.0,
-            player_hud_active_at: Instant::now(),
+            player_hud: HudAnim::shown(),
+            player_loading_stage: None,
             player_error: None,
             player_last_click: None,
+            player_hover_ms: None,
+            player_chapters: Vec::new(),
+            player_buffered_ms: 0,
+            player_method: None,
+            player_topbar_last_press: None,
+            player_topbar_suppress_drag: false,
             last_progress_report: Instant::now(),
             audio_session: None,
             smtc: None,
@@ -432,15 +457,17 @@ impl PeekApp {
         }
 
         if test_player {
-            // Offline SMPTE test frame QA mode (NO real media playback!).
+            // Offline SMPTE test frame QA mode (NO real media playback!). Seeded with fake
+            // episodes / chapters / tracks so every HUD state is reachable without a server.
             app.page = Page::Player;
             app.active_title = Some("PEeK 离线测试画面 · Liquid Glass 实时折射校验".into());
-            app.player_dur_ms = 120_000;
-            app.player_pos_ms = 42_000;
+            app.player_dur_ms = 142 * 60 * 1000;
+            app.player_pos_ms = 754_000;
             app.player_paused = false;
             app.player_show_diag = true;
-            app.player_hud_opacity = 1.0;
-            app.player_hud_active_at = Instant::now() + Duration::from_secs(60);
+            app.player_hud = HudAnim::shown();
+            app.player_hud.active_at = Instant::now() + Duration::from_secs(60);
+            seed_test_player_media(&mut app);
             match MpvRenderSession::new(None) {
                 Ok(sess) => {
                     sess.render_test_pattern();
@@ -502,13 +529,7 @@ impl PeekApp {
             self.motion.cancel_dock_pointer();
             return;
         }
-        let layout = self.motion.dock_layout(self.window_size, self.compact_dock);
-        let pos = self.motion.cursor_pos;
-        self.motion
-            .set_dock_zoom(layout.magnification(pos, self.motion.dock_scrubbing));
-        if self.motion.dock_press_origin_x.is_some() {
-            self.motion.update_dock_scrub(&layout, pos[0]);
-        }
+        self.motion.update_dock_pointer(self.window_size, self.compact_dock);
     }
 
     fn update(&mut self, msg: Message) -> Task<Message> {
@@ -571,15 +592,18 @@ impl PeekApp {
                 self.motion.rail_hover_id = None;
                 self.motion.main_scroll.jump_to(0.0);
                 self.current_scroll_y = 0.0;
+                self.hero_hovered = false;
+                self.motion.queued_hero_step = 0;
                 self.page = Page::Tab(tab);
                 let reset_scroll = iced::widget::operation::scroll_to(
                     iced::widget::Id::new("main_scroll"),
                     iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
                 );
                 let load_task = match tab {
-                    Tab::Home if self.session.is_some() && self.home_shelves.is_empty() => {
+                    Tab::Home if self.session.is_some() && self.daily.day.is_empty() => {
                         self.load_home_task()
                     }
+                    Tab::Home => self.check_daily_picks(),
                     Tab::Library if self.session.is_some() && self.lib_items.is_empty() => {
                         self.load_library_task(false)
                     }
@@ -600,6 +624,12 @@ impl PeekApp {
                 self.search_dropdown_open = !self.search_dropdown_open;
                 self.context_menu = None;
                 self.shortcuts_modal_open = false;
+                if self.search_dropdown_open {
+                    // The top-bar capsule is the search input; focus it once it is mounted.
+                    return iced::widget::operation::focus(iced::widget::Id::new(
+                        crate::views::shell::SEARCH_INPUT_ID,
+                    ));
+                }
             }
             Message::OpenShortcutsModal => {
                 self.shortcuts_modal_open = true;
@@ -866,6 +896,7 @@ impl PeekApp {
                         let target = token_target_name(&prof.server_id, &prof.user_id);
                         let _ = write_secret(&target, &sess.access_token);
                         self.saved_servers = self.storage.list_servers().unwrap_or_default();
+                        self.reset_home();
                         self.session = Some(sess);
                         self.toast = Toast::status("登录成功");
                         return self.load_home_task();
@@ -876,6 +907,7 @@ impl PeekApp {
             Message::SwitchSavedAccount(prof) => {
                 let target = token_target_name(&prof.server_id, &prof.user_id);
                 if let Ok(Some(token)) = read_secret(&target) {
+                    self.reset_home();
                     self.session = Some(AuthenticatedServer {
                         server: prof.server(),
                         user_id: prof.user_id,
@@ -883,7 +915,6 @@ impl PeekApp {
                         device_id: prof.device_id,
                         access_token: token,
                     });
-                    self.home_shelves.clear();
                     if !matches!(self.page, Page::Tab(Tab::Home)) {
                         return self.update(Message::SwitchTab(Tab::Home));
                     }
@@ -900,8 +931,7 @@ impl PeekApp {
                     let target = token_target_name(&sess.server.server_id, &sess.user_id);
                     let _ = delete_secret(&target);
                 }
-                self.resume_items.clear();
-                self.home_shelves.clear();
+                self.reset_home();
                 self.lib_items.clear();
                 self.favorites.clear();
                 self.actors.clear();
@@ -912,16 +942,33 @@ impl PeekApp {
             }
             Message::SessionExpired => {
                 self.session = None;
+                self.reset_home();
                 self.toast = Toast::Error("会话已失效，请重新登录".into());
             }
 
             // Home
             Message::RefreshHome => return self.load_home_task(),
-            Message::HomeLoaded(res) => {
+            Message::CheckDailyPicks => return self.check_daily_picks(),
+            Message::ShufflePicks => return self.load_picks_task(true),
+            Message::PicksLoaded(generation, result) => {
+                if generation == self.home_generation {
+                    return self.apply_picks(result);
+                }
+            }
+            Message::HomeLoaded(generation, res) => {
+                if generation != self.home_generation {
+                    return Task::none();
+                }
                 self.home_loading = false;
                 match res {
-                    Ok((resume, shelves, views)) => {
-                        let mut tasks = self.queue_images_for(&resume, 440);
+                    Ok(HomeFeed { resume, shelves, views, picks }) => {
+                        let picks_task = self.apply_picks(picks);
+                        if generation != self.home_generation {
+                            // The recommendations request may have expired this session.
+                            return picks_task;
+                        }
+                        let mut tasks = vec![picks_task];
+                        tasks.extend(self.queue_images_for(&resume, 440));
                         for shelf in &shelves {
                             tasks.extend(self.queue_images_for(&shelf.items, 440));
                         }
@@ -1128,7 +1175,15 @@ impl PeekApp {
                 }
             }
             Message::FavoriteToggled(res) => match res {
-                Ok((_, fav)) => {
+                Ok((id, fav)) => {
+                    for item in self.daily.items.iter_mut()
+                        .chain(&mut self.resume_items)
+                        .chain(self.home_shelves.iter_mut().flat_map(|s| &mut s.items))
+                    {
+                        if item.id == id {
+                            item.favorite = fav;
+                        }
+                    }
                     self.toast = Toast::status(if fav { "已加入收藏" } else { "已取消收藏（可撤销）" });
                     if matches!(self.page, Page::Tab(Tab::Favorites)) && fav {
                         return self.load_favorites_task();
@@ -1290,8 +1345,13 @@ impl PeekApp {
                     self.player_pos_ms = plan.start_position_ms;
                     self.player_dur_ms = item.run_time_ms.unwrap_or(0);
                     self.player_seek_preview_ms = None;
+                    self.player_hover_ms = None;
                     self.player_popover = PlayerPopover::None;
                     self.player_error = None;
+                    self.player_chapters = item.chapters.clone();
+                    self.player_buffered_ms = plan.start_position_ms;
+                    self.player_method = Some(plan.method);
+                    self.player_loading_stage = Some("正在初始化播放器…".into());
                     self.wake_player_hud();
 
                     let token = self.session.as_ref().map(|s| s.access_token.as_str());
@@ -1307,6 +1367,7 @@ impl PeekApp {
                                 self.mpv_session = Some(sess);
                             }
                             Err(e) => {
+                                self.player_loading_stage = None;
                                 self.player_error = Some(format!("libmpv Render API 初始化失败：{e}"));
                                 return Task::none();
                             }
@@ -1322,9 +1383,11 @@ impl PeekApp {
                         None => Err("无法初始化 MpvRenderSession".into()),
                     };
                     if let Err(e) = open_res {
+                        self.player_loading_stage = None;
                         self.player_error = Some(format!("播放启动失败：{e}"));
                         return Task::none();
                     }
+                    self.player_loading_stage = Some("正在缓冲画面…".into());
                     self.audio_session = ProcessAudioSession::try_bind_current_process();
                     self.last_progress_report = Instant::now();
                     let plan_clone = plan.clone();
@@ -1352,6 +1415,7 @@ impl PeekApp {
                     if !matches!(self.page, Page::Player) {
                         self.push_page(Page::Player);
                     }
+                    self.player_loading_stage = None;
                     self.player_error = Some(format!("播放计划失败：{e}"));
                     self.wake_player_hud();
                 }
@@ -1385,6 +1449,38 @@ impl PeekApp {
                 self.wake_player_hud();
                 if let Some(ms) = self.player_seek_preview_ms.take() {
                     return self.update(Message::PlayerSeekAbsMs(ms));
+                }
+            }
+            Message::PlayerSeekHover(ms) => {
+                // Hovering the timeline only moves the time bubble; it does not reset the
+                // auto-hide countdown (the phase-two interaction rule owns that).
+                self.player_hover_ms = ms;
+            }
+            Message::PlayerSeekChapter(idx) => {
+                self.wake_player_hud();
+                if let Some(ch) = self.player_chapters.get(idx) {
+                    let ms = ch.start_position_ms;
+                    self.player_popover = PlayerPopover::None;
+                    self.player_hover_ms = None;
+                    return self.update(Message::PlayerSeekAbsMs(ms));
+                }
+            }
+            Message::PlayerTopBarPressed => {
+                let now = Instant::now();
+                if let Some(prev) = self.player_topbar_last_press {
+                    if now.duration_since(prev) <= Duration::from_millis(320) {
+                        self.player_topbar_last_press = None;
+                        self.player_topbar_suppress_drag = true;
+                        return self.update(Message::WindowToggleMaximize);
+                    }
+                }
+                self.player_topbar_last_press = Some(now);
+            }
+            Message::PlayerTopBarReleased => {
+                if self.player_topbar_suppress_drag {
+                    self.player_topbar_suppress_drag = false;
+                } else {
+                    return self.update(Message::WindowDrag);
                 }
             }
             Message::PlayerSeekAbsMs(ms) => {
@@ -1501,31 +1597,38 @@ impl PeekApp {
                 self.wake_player_hud();
             }
             Message::PlayerFrameTick => {
+                if self.player_loading_stage.is_some() {
+                    self.motion.skeleton_phase =
+                        (self.motion.skeleton_phase + 0.075) % std::f32::consts::TAU;
+                }
                 if let Some(sess) = &self.mpv_session {
                     let snap = sess.mailbox().snapshot();
                     if snap.frame_seq != self.video_frame.frame_seq
                         || snap.generation != self.video_frame.generation
                     {
                         self.video_frame = snap;
+                        if self.video_frame.frame_seq > 0 {
+                            self.player_loading_stage = None;
+                        }
                     }
                 }
-                // 2.5s auto-hide HUD while playing (stays visible when paused/popover/error/scrubbing).
+                // 3s auto-hide HUD while playing; stays visible while paused, while a popover /
+                // diagnostics / error / loading state is up and while scrubbing
+                // (`canAutoHideControls`, `playback_page.dart:269-273`).
+                let now = Instant::now();
                 let keep_open = self.player_paused
                     || self.player_popover != PlayerPopover::None
+                    || self.player_loading_stage.is_some()
                     || self.player_error.is_some()
                     || self.player_seek_preview_ms.is_some()
                     || self.player_show_diag;
-                let target = if keep_open
-                    || self.player_hud_active_at.elapsed() < Duration::from_millis(2500)
-                {
-                    1.0
-                } else {
-                    0.0
-                };
-                self.player_hud_opacity += (target - self.player_hud_opacity) * 0.22;
-                if (target - self.player_hud_opacity).abs() < 0.01 {
-                    self.player_hud_opacity = target;
+                if keep_open {
+                    self.player_hud.active_at = now;
+                } else if self.player_hud.visible && self.player_hud.auto_hide_expired(now) {
+                    self.player_hud.set_visible(false);
+                    self.player_hover_ms = None;
                 }
+                self.player_hud.tick(now);
             }
             Message::PlayerTick => {
                 if let Some(sess) = &self.mpv_session {
@@ -1536,6 +1639,19 @@ impl PeekApp {
                     }
                     self.player_paused = sess.is_paused();
                     self.player_tracks = sess.read_tracks();
+                    self.player_buffered_ms = sess.runtime().buffered_ms();
+                    // Server items carry chapters; local files fall back to the container's list.
+                    if self.player_chapters.is_empty() {
+                        self.player_chapters = sess
+                            .runtime()
+                            .read_chapters()
+                            .into_iter()
+                            .map(|c| MediaChapter {
+                                name: c.title,
+                                start_position_ms: (c.start_sec * 1000.0).round() as u64,
+                            })
+                            .collect();
+                    }
                 }
                 if self.audio_session.is_none() {
                     self.audio_session = ProcessAudioSession::try_bind_current_process();
@@ -1568,7 +1684,14 @@ impl PeekApp {
                 self.player_show_diag = false;
                 self.player_diag_text.clear();
                 self.player_tracks.clear();
+                self.player_chapters.clear();
+                self.player_buffered_ms = 0;
+                self.player_method = None;
+                self.player_hover_ms = None;
+                self.player_topbar_last_press = None;
+                self.player_topbar_suppress_drag = false;
                 self.player_popover = PlayerPopover::None;
+                self.player_loading_stage = None;
                 self.player_error = None;
                 self.player_seek_preview_ms = None;
                 if let Some(smtc) = &self.smtc {
@@ -1854,12 +1977,8 @@ impl PeekApp {
                 self.hero_hovered = hov;
             }
             Message::HeroAutoTick => {
-                if matches!(self.page, Page::Tab(Tab::Home)) && !self.hero_hovered {
-                    let len = self.hero_items().len();
-                    if len > 1 {
-                        let next = (self.hero_index + 1) % len;
-                        return self.update(Message::HeroSelect(next));
-                    }
+                if matches!(self.page, Page::Tab(Tab::Home)) && !self.hero_hovered && !self.daily.loading {
+                    self.step_hero(1);
                 }
             }
             Message::SetThemePreset(preset) => {
@@ -1872,6 +1991,9 @@ impl PeekApp {
             Message::SetBitrate(b) => {
                 self.settings.max_streaming_bitrate = b;
                 let _ = self.storage.save_playback_settings(&self.settings);
+                if matches!(self.page, Page::Player) && self.player_popover == PlayerPopover::Quality {
+                    self.player_popover = PlayerPopover::None;
+                }
             }
             Message::SetHwdec(m) => {
                 self.settings.hardware_decoding_mode = m;
@@ -1891,7 +2013,8 @@ impl PeekApp {
                     Some((h, rgb)) => (Some(h), Some(rgb)),
                     None => (None, None),
                 };
-                let evicted = self.image_cache.finish_fetch(key.clone(), handle.clone(), accent);
+                let pinned = self.pinned_image_keys();
+                let evicted = self.image_cache.finish_fetch(key.clone(), handle.clone(), accent, &pinned);
                 for old in evicted {
                     self.image_handles.remove(&old);
                 }
@@ -1899,13 +2022,12 @@ impl PeekApp {
                     self.image_handles.insert(key.clone(), h);
                 }
                 if let Some(rgb) = accent {
-                    let matches_hero = self
-                        .hero_items()
+                    let matches_hero = self.daily.items
                         .get(self.hero_index)
                         .and_then(|it| it.image_uri.as_ref())
                         .map(|u| cache_key_for_url(u) == key)
                         .unwrap_or(false);
-                    if self.poster_accent.is_none() || matches_hero {
+                    if matches_hero {
                         self.poster_accent = Some(rgb);
                         if matches!(self.page, Page::Tab(Tab::Home)) {
                             let pal = PeekPalette::for_preset(self.settings.theme_preset);
@@ -1920,13 +2042,11 @@ impl PeekApp {
             Message::MotionTick => {
                 let on_tab_page = matches!(self.page, Page::Tab(_));
                 let scroll_updates = self.motion.tick(Instant::now(), on_tab_page);
-                if self.motion.dock_scrubbing
-                    || self
-                        .motion
-                        .dock_zoom
-                        .iter()
-                        .any(|z| z.target > 0.0 || z.value > 0.001)
-                {
+                if self.motion.hero_turn.is_none() && self.motion.queued_hero_step != 0 {
+                    let step = std::mem::take(&mut self.motion.queued_hero_step);
+                    self.step_hero(step);
+                }
+                if self.motion.dock_needs_tracking() {
                     self.track_dock_pointer();
                 }
                 if !scroll_updates.is_empty() {
@@ -1960,10 +2080,11 @@ impl PeekApp {
                 }
             }
             Message::CursorMoved(pos) => {
-                self.motion.cursor_pos = pos;
+                self.motion.set_cursor_pos(pos, Instant::now());
                 self.track_dock_pointer();
             }
             Message::DockPointerLost => {
+                self.hero_hovered = false;
                 self.motion.cancel_dock_pointer();
                 self.motion.set_rail_hovered(None);
                 self.motion.set_card_hovered(None);
@@ -1980,6 +2101,7 @@ impl PeekApp {
             Message::PointerReleased => {
                 self.motion.set_card_pressed(None);
                 if let Some(slot) = self.motion.finish_dock_scrub(self.dock_accepts_pointer()) {
+                    self.track_dock_pointer();
                     let tab = dock::ITEMS[slot].0;
                     if !matches!(self.page, Page::Tab(t) if t == tab) {
                         return self.update(Message::SwitchTab(tab));
@@ -2030,21 +2152,7 @@ impl PeekApp {
             Message::RailHovered(id) => {
                 self.motion.set_rail_hovered(id);
             }
-            Message::HeroSelect(idx) => {
-                let hero_list = self.hero_items();
-                if !hero_list.is_empty() {
-                    let clamped = idx % hero_list.len();
-                    self.hero_index = clamped;
-                    if let Some(uri) = &hero_list[clamped].image_uri {
-                        if let Some(rgb) = self.image_cache.accent_for(&cache_key_for_url(uri)) {
-                            self.poster_accent = Some(rgb);
-                            let pal = PeekPalette::for_preset(self.settings.theme_preset);
-                            let (ga, gb) = pal.tab_ambient_pair(0, Some(rgb));
-                            self.motion.set_ambient_target(ga, gb);
-                        }
-                    }
-                }
-            }
+            Message::HeroStep(direction) => self.step_hero(direction),
             Message::RailScrolled { rail_id, x, max_x } => {
                 self.home_rail_offsets.insert(rail_id, x);
                 self.home_rail_max_extents.insert(rail_id, max_x);
@@ -2077,44 +2185,170 @@ impl PeekApp {
     }
 
     fn push_page(&mut self, next: Page) {
+        self.motion.queued_hero_step = 0;
+        self.motion.hero_turn = None;
+        self.hero_hovered = false;
         self.history_stack.push(self.page.clone());
         self.page = next;
+    }
+
+    fn reset_home(&mut self) {
+        self.home_generation += 1;
+        self.home_loading = false;
+        self.daily = DailyPicks::default();
+        self.motion.hero_turn = None;
+        self.motion.queued_hero_step = 0;
+        self.hero_index = 0;
+        self.hero_hovered = false;
+        self.poster_accent = None;
+        self.resume_items.clear();
+        self.home_shelves.clear();
+        self.library_views.clear();
+        self.lib_parent_id = None;
+        self.lib_path.clear();
     }
 
     fn load_home_task(&mut self) -> Task<Message> {
         let Some(sess) = self.session.clone() else {
             return Task::none();
         };
+        if self.home_loading || self.daily.loading {
+            return Task::none();
+        }
         self.home_loading = true;
+        self.home_generation += 1;
+        let generation = self.home_generation;
         let client = self.client.clone();
+        let request = PicksRequest::new(&self.storage, &sess.profile_id(), false);
         Task::perform(
             async move {
-                let views = client
-                    .fetch_views(&sess)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let resume = client.fetch_resumable(&sess, 12).await.unwrap_or_default();
-                let mut shelves = Vec::new();
-                for v in views.iter().take(4) {
-                    let ct = v.collection_type.as_deref().unwrap_or("");
-                    if !ct.is_empty() && ct != "movies" && ct != "mixed" {
-                        continue;
+                let (views, resume) = tokio::join!(
+                    client.fetch_views(&sess),
+                    client.fetch_resumable(&sess, 12),
+                );
+                let views = views.map_err(|e| e.to_string())?;
+                let resume = resume.unwrap_or_default();
+                let shelves = async {
+                    let mut shelves = Vec::new();
+                    for v in views.iter().take(4) {
+                        let ct = v.collection_type.as_deref().unwrap_or("");
+                        if !ct.is_empty() && ct != "movies" && ct != "mixed" {
+                            continue;
+                        }
+                        let items = client.fetch_latest_movies(&sess, &v.id, 12).await.unwrap_or_default();
+                        if !items.is_empty() {
+                            shelves.push(LibraryShelf {
+                                title: format!("最近添加 · {}", v.name),
+                                items,
+                            });
+                        }
                     }
-                    let items = client
-                        .fetch_latest_movies(&sess, &v.id, 12)
-                        .await
-                        .unwrap_or_default();
-                    if !items.is_empty() {
-                        shelves.push(LibraryShelf {
-                            title: format!("最近添加 · {}", v.name),
-                            items,
-                        });
-                    }
-                }
-                Ok((resume, shelves, views))
+                    shelves
+                };
+                let (picks, shelves) = tokio::join!(request.load(&client, &sess, &resume), shelves);
+                Ok(HomeFeed { resume, shelves, views, picks })
             },
-            Message::HomeLoaded,
+            move |result| Message::HomeLoaded(generation, result),
         )
+    }
+
+    fn check_daily_picks(&mut self) -> Task<Message> {
+        if !self.daily.day.is_empty() && self.storage.local_day().is_ok_and(|d| d != self.daily.day) {
+            return self.load_picks_task(false);
+        }
+        Task::none()
+    }
+
+    fn load_picks_task(&mut self, shuffle: bool) -> Task<Message> {
+        let Some(sess) = self.session.clone() else {
+            return Task::none();
+        };
+        if self.home_loading || self.daily.loading {
+            return Task::none();
+        }
+        self.daily.loading = true;
+        let generation = self.home_generation;
+        let client = self.client.clone();
+        let resume = self.resume_items.clone();
+        let request = PicksRequest::new(&self.storage, &sess.profile_id(), shuffle);
+        Task::perform(
+            async move { request.load(&client, &sess, &resume).await },
+            move |result| Message::PicksLoaded(generation, result),
+        )
+    }
+
+    fn apply_picks(&mut self, result: PicksResult) -> Task<Message> {
+        let requested_change = self.daily.loading && result.day == self.daily.day;
+        self.daily.loading = false;
+        let items = match result.items {
+            Ok(items) => items,
+            Err(e) => return self.handle_api_err("每日推荐加载失败", e),
+        };
+        let Some(sess) = &self.session else {
+            return Task::none();
+        };
+        let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
+        if !ids.is_empty() && !result.day.is_empty() {
+            if self.storage.save_daily_picks(&sess.profile_id(), &result.day, &ids).is_err() {
+                self.toast = Toast::Error("今日推荐未能保存，重启后可能更换".into());
+            }
+            self.cache_count = self.storage.cache_count().unwrap_or(self.cache_count);
+        }
+        let unchanged = self.daily.items.iter().map(|item| item.id.as_str()).eq(ids);
+        if requested_change && unchanged {
+            self.toast = Toast::status("片库里暂时没有更多推荐");
+        }
+        if !unchanged {
+            if !self.daily.items.is_empty() && !items.is_empty() {
+                self.begin_hero_turn(1, true);
+            }
+            self.hero_index = 0;
+        }
+        let tasks = self.queue_images_for(&items, 440);
+        self.daily.day = result.day;
+        self.daily.items = items;
+        self.sync_hero_accent();
+        Task::batch(tasks)
+    }
+
+    fn begin_hero_turn(&mut self, direction: i8, replacement: bool) {
+        let len = self.daily.items.len();
+        let art = |idx: usize| self.daily.items[idx].image_uri.as_ref()
+            .and_then(|uri| self.image_handles.get(&cache_key_for_url(uri))).cloned();
+        let trailing = (self.hero_index as isize - direction as isize).rem_euclid(len as isize) as usize;
+        self.motion.start_hero_turn(motion::HeroTurn {
+            progress: 0.0,
+            direction,
+            outgoing: art(self.hero_index),
+            trailing: if len > 2 { art(trailing) } else { None },
+            replacement,
+        });
+    }
+
+    fn step_hero(&mut self, direction: i8) {
+        let len = self.daily.items.len();
+        if len < 2 || !matches!(self.page, Page::Tab(Tab::Home)) {
+            return;
+        }
+        if self.motion.hero_turn.is_some() {
+            // Keep the latest intention without interrupting the visible hand-off.
+            self.motion.queued_hero_step = direction;
+            return;
+        }
+        self.begin_hero_turn(direction, false);
+        self.hero_index = (self.hero_index as isize + direction as isize).rem_euclid(len as isize) as usize;
+        self.sync_hero_accent();
+    }
+
+    fn sync_hero_accent(&mut self) {
+        self.poster_accent = self.daily.items.get(self.hero_index)
+            .and_then(|item| item.image_uri.as_ref())
+            .and_then(|url| self.image_cache.accent_for(&cache_key_for_url(url)));
+        if matches!(self.page, Page::Tab(Tab::Home)) {
+            let pal = PeekPalette::for_preset(self.settings.theme_preset);
+            let (ga, gb) = pal.tab_ambient_pair(0, self.poster_accent);
+            self.motion.set_ambient_target(ga, gb);
+        }
     }
 
     fn load_library_task(&mut self, append: bool) -> Task<Message> {
@@ -2228,6 +2462,16 @@ impl PeekApp {
             return Task::none();
         }
         if item.is_local() {
+            if !matches!(self.page, Page::Player) {
+                self.push_page(Page::Player);
+            }
+            self.active_item = Some(item.clone());
+            self.active_title = Some(item.name.clone());
+            self.player_paused = false;
+            self.player_error = None;
+            self.player_popover = PlayerPopover::None;
+            self.player_loading_stage = Some("正在解析本地文件…".into());
+            self.wake_player_hud();
             let path_s = item.source_path.clone().unwrap_or_default();
             let is_strm = item.container.as_deref() == Some("strm");
             let url_res = if is_strm {
@@ -2277,6 +2521,16 @@ impl PeekApp {
             self.toast = Toast::Error("请先登录服务器".into());
             return Task::none();
         };
+        if !matches!(self.page, Page::Player) {
+            self.push_page(Page::Player);
+        }
+        self.active_item = Some(item.clone());
+        self.active_title = Some(item.name.clone());
+        self.player_paused = false;
+        self.player_error = None;
+        self.player_popover = PlayerPopover::None;
+        self.player_loading_stage = Some("正在解析播放地址…".into());
+        self.wake_player_hud();
         let client = self.client.clone();
         let settings = self.settings.clone();
         let item_id = item.id.clone();
@@ -2347,6 +2601,63 @@ impl PeekApp {
         tasks
     }
 
+    fn pinned_image_keys(&self) -> std::collections::HashSet<String> {
+        let mut pinned = std::collections::HashSet::new();
+        let mut add_item = |item: &MediaItem| {
+            if let Some(u) = &item.image_uri {
+                pinned.insert(cache_key_for_url(u));
+            }
+        };
+        for item in &self.daily.items {
+            add_item(item);
+        }
+        for item in &self.resume_items {
+            add_item(item);
+        }
+        for shelf in &self.home_shelves {
+            for item in &shelf.items {
+                add_item(item);
+            }
+        }
+        for item in &self.lib_items {
+            add_item(item);
+        }
+        for item in &self.search_results {
+            add_item(item);
+        }
+        for item in &self.favorites {
+            add_item(item);
+        }
+        for item in &self.actors {
+            add_item(item);
+        }
+        for item in &self.person_works {
+            add_item(item);
+        }
+        for item in &self.detail_similar {
+            add_item(item);
+        }
+        if let Some(item) = &self.detail_item {
+            add_item(item);
+        }
+        if let Some(item) = &self.detail_item {
+            if let Some(u) = &item.backdrop_uri {
+                pinned.insert(cache_key_for_url(u));
+            }
+            for person in item.people.iter().take(24) {
+                if let Some(u) = &person.image_uri {
+                    pinned.insert(cache_key_for_url(u));
+                }
+            }
+        }
+        for ep in &self.detail_episodes {
+            if let Some(u) = ep.backdrop_uri.as_ref().or(ep.image_uri.as_ref()) {
+                pinned.insert(cache_key_for_url(u));
+            }
+        }
+        pinned
+    }
+
     fn queue_images_for(&mut self, items: &[MediaItem], max_w: u32) -> Vec<Task<Message>> {
         let mut tasks = Vec::new();
         for item in items {
@@ -2368,10 +2679,7 @@ impl PeekApp {
     }
 
     fn wake_player_hud(&mut self) {
-        self.player_hud_active_at = Instant::now();
-        if self.player_hud_opacity < 1.0 {
-            self.player_hud_opacity = 1.0;
-        }
+        self.player_hud.wake();
     }
 
     fn apply_volume(&self) {
@@ -2390,7 +2698,7 @@ impl PeekApp {
     fn is_loading_view(&self) -> bool {
         match self.page {
             Page::Tab(Tab::Home) => {
-                self.home_loading && self.resume_items.is_empty() && self.home_shelves.is_empty()
+                self.home_loading && self.daily.items.is_empty() && self.resume_items.is_empty() && self.home_shelves.is_empty()
             }
             Page::Tab(Tab::Library) => self.lib_loading && self.lib_items.is_empty(),
             Page::Tab(Tab::Favorites) => self.favorites_loading && self.favorites.is_empty(),
@@ -2460,10 +2768,11 @@ impl PeekApp {
                 iced::time::every(Duration::from_secs(3)).map(|_| Message::QuickConnectTick),
             );
         }
-        if matches!(self.page, Page::Tab(Tab::Home)) && self.hero_items().len() > 1 && !self.hero_hovered {
-            subs.push(
-                iced::time::every(Duration::from_secs(5)).map(|_| Message::HeroAutoTick),
-            );
+        if matches!(self.page, Page::Tab(Tab::Home)) && self.session.is_some() {
+            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::CheckDailyPicks));
+            if self.daily.items.len() > 1 && !self.hero_hovered && !self.daily.loading {
+                subs.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::HeroAutoTick));
+            }
         }
 
         if matches!(self.page, Page::Player) {
@@ -2480,6 +2789,9 @@ impl PeekApp {
                     Key::Named(Named::ArrowUp) => Some(Message::PlayerAdjustVolume(5.0)),
                     Key::Named(Named::ArrowDown) => Some(Message::PlayerAdjustVolume(-5.0)),
                     Key::Named(Named::F11) => Some(Message::PlayerToggleFullscreen),
+                    Key::Character(ref c) if c.eq_ignore_ascii_case("d") && modifiers.contains(Modifiers::CTRL) => {
+                        Some(Message::PlayerToggleDiagnostics)
+                    }
                     Key::Character(ref c) if c.eq_ignore_ascii_case("f") => {
                         Some(Message::PlayerToggleFullscreen)
                     }
@@ -2536,29 +2848,6 @@ impl PeekApp {
             subs.push(keys_nav);
         }
         Subscription::batch(subs)
-    }
-
-    fn hero_items(&self) -> Vec<MediaItem> {
-        let mut out = Vec::new();
-        for item in &self.resume_items {
-            if out.len() >= 5 {
-                break;
-            }
-            out.push(item.clone());
-        }
-        if out.len() < 5 {
-            for shelf in &self.home_shelves {
-                for item in &shelf.items {
-                    if out.len() >= 5 {
-                        break;
-                    }
-                    if !out.iter().any(|x: &MediaItem| x.id == item.id) {
-                        out.push(item.clone());
-                    }
-                }
-            }
-        }
-        out
     }
 
     fn refresh_diag_text(&mut self) {
@@ -2698,9 +2987,15 @@ impl PeekApp {
             player_show_diag: self.player_show_diag,
             player_diag_text: &self.player_diag_text,
             player_tracks: &self.player_tracks,
+            player_chapters: &self.player_chapters,
+            player_hover_ms: self.player_hover_ms,
+            player_buffered_ms: self.player_buffered_ms,
+            player_method: self.player_method,
             player_popover: self.player_popover,
             player_fullscreen: self.player_fullscreen,
-            player_hud_opacity: self.player_hud_opacity,
+            player_hud_t: self.player_hud.t,
+            player_hud_slide: self.player_hud.slide(),
+            player_loading_stage: self.player_loading_stage.as_deref(),
             player_error: self.player_error.as_deref(),
             player_episodes: &self.detail_episodes,
             video_frame: &self.video_frame,
@@ -2708,6 +3003,7 @@ impl PeekApp {
             motion: &self.motion,
             current_scroll_y: self.current_scroll_y,
             hero_index: self.hero_index,
+            daily: &self.daily,
             poster_accent: self.poster_accent,
             rail_offsets: &self.home_rail_offsets,
             rail_max_extents: &self.home_rail_max_extents,
@@ -2721,6 +3017,81 @@ fn now_millis() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+
+/// `--test-player` only: fake episodes, chapters, tracks, buffer head and delivery method so the
+/// island / rail / popovers can be screenshotted offline. `PEEK_TEST_PLAYER_PANEL` opens one
+/// panel directly (`diag|rate|audio|subs|episodes|chapters|quality|hover`); diagnostics stay on
+/// by default so the verify runbook's `interop-d3d11` check keeps working.
+fn seed_test_player_media(app: &mut PeekApp) {
+    use peek_domain::PlaybackMethod;
+    let secs = |m: u64, s: u64| (m * 60 + s) * 1000;
+    app.player_chapters = vec![
+        MediaChapter { name: "片头".into(), start_position_ms: 0 },
+        MediaChapter { name: "第一幕 · 启程".into(), start_position_ms: secs(3, 0) },
+        MediaChapter { name: "第二幕 · 穿越".into(), start_position_ms: secs(18, 30) },
+        MediaChapter { name: "第三幕 · 归途".into(), start_position_ms: secs(52, 10) },
+        MediaChapter { name: "第四幕 · 黎明".into(), start_position_ms: secs(98, 20) },
+        MediaChapter { name: "片尾".into(), start_position_ms: secs(136, 0) },
+    ];
+    let episodes: Vec<MediaItem> = (1..=8)
+        .map(|n| MediaItem {
+            id: format!("test-ep-{n}"),
+            name: format!("离线样例 · 第 {n:02} 集"),
+            kind: MediaItemKind::Episode,
+            parent_index_number: Some(1),
+            index_number: Some(n),
+            run_time_ms: Some(142 * 60 * 1000),
+            resume_position_ms: if n == 2 { secs(31, 5) } else { 0 },
+            played: n == 1,
+            ..Default::default()
+        })
+        .collect();
+    app.active_item = episodes.get(2).cloned();
+    app.detail_episodes = episodes;
+    let track = |id: i64, kind: &str, title: &str, lang: &str, codec: &str, ch: u32, sel: bool, def: bool, ext: bool| -> TrackInfo {
+        TrackInfo {
+            id,
+            kind: kind.into(),
+            title: title.into(),
+            lang: lang.into(),
+            codec: codec.into(),
+            selected: sel,
+            default: def,
+            forced: false,
+            external: ext,
+            audio_channels: ch,
+        }
+    };
+    app.player_tracks = vec![
+        track(1, "audio", "国语 5.1", "chi", "aac", 6, true, true, false),
+        track(2, "audio", "English 7.1", "eng", "truehd", 8, false, false, false),
+        track(3, "audio", "日语评论音轨", "jpn", "aac", 2, false, false, true),
+        track(4, "sub", "简体中文", "chi", "srt", 0, true, true, false),
+        track(5, "sub", "English SDH", "eng", "ass", 0, false, false, false),
+        track(6, "sub", "繁體中文", "zho", "srt", 0, false, false, true),
+    ];
+    app.player_buffered_ms = app.player_pos_ms + secs(38, 0);
+    app.player_method = Some(PlaybackMethod::DirectPlay);
+    let panel = std::env::var("PEEK_TEST_PLAYER_PANEL").unwrap_or_default();
+    app.player_show_diag = panel.is_empty() || panel == "diag";
+    if panel == "autohide" {
+        // Real 3s auto-hide countdown so the slide/fade choreography can be captured offline.
+        app.player_hud.active_at = Instant::now();
+    }
+    app.player_popover = match panel.as_str() {
+        "rate" => PlayerPopover::Speed,
+        "audio" => PlayerPopover::Audio,
+        "subs" => PlayerPopover::Subtitles,
+        "episodes" => PlayerPopover::Episodes,
+        "chapters" => PlayerPopover::Chapters,
+        "quality" => PlayerPopover::Quality,
+        "hover" => {
+            app.player_hover_ms = Some(secs(62, 45));
+            PlayerPopover::None
+        }
+        _ => PlayerPopover::None,
+    };
 }
 
 fn sample_memory() -> (f64, f64) {

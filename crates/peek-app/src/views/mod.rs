@@ -13,9 +13,9 @@ use std::collections::{HashMap, HashSet};
 use iced::widget::image::Handle;
 use iced::Element;
 use peek_domain::{
-    AppThemePreset, AuthenticatedServer, DiscoveredServer, LocalMediaLibrary, MediaItem,
-    MediaLibraryKindFilter, MediaLibrarySort, MediaLibraryStatusFilter, PlaybackSettings,
-    ServerProfile,
+    AppThemePreset, AuthenticatedServer, DiscoveredServer, LocalMediaLibrary, MediaChapter,
+    MediaItem, MediaLibraryKindFilter, MediaLibrarySort, MediaLibraryStatusFilter, PlaybackMethod,
+    PlaybackSettings, ServerProfile,
 };
 use peek_mpv::{FrameSnapshot, TrackInfo};
 
@@ -57,6 +57,7 @@ pub struct ViewState<'a> {
 
     // Home
     pub home_loading: bool,
+    pub daily: &'a crate::recommendations::DailyPicks,
     pub resume_items: &'a [MediaItem],
     pub home_shelves: &'a [LibraryShelf],
     pub library_views: &'a [MediaItem],
@@ -129,15 +130,25 @@ pub struct ViewState<'a> {
     pub player_pos_ms: u64,
     pub player_dur_ms: u64,
     pub player_seek_preview_ms: Option<u64>,
+    /// Timestamp under the pointer on the timeline (drives the hover bubble).
+    pub player_hover_ms: Option<u64>,
     pub player_volume: f64,
     pub player_muted: bool,
     pub player_speed: f64,
     pub player_show_diag: bool,
     pub player_diag_text: &'a str,
     pub player_tracks: &'a [TrackInfo],
+    pub player_chapters: &'a [MediaChapter],
+    /// Demuxer buffer head (ms) drawn as the secondary timeline track.
+    pub player_buffered_ms: u64,
+    /// Delivery method of the active plan (drives the top-bar method / local badge).
+    pub player_method: Option<PlaybackMethod>,
     pub player_popover: PlayerPopover,
     pub player_fullscreen: bool,
-    pub player_hud_opacity: f32,
+    /// Eased HUD progress `0..1` plus the slide travel still owed by the top bar.
+    pub player_hud_t: f32,
+    pub player_hud_slide: f32,
+    pub player_loading_stage: Option<&'a str>,
     pub player_error: Option<&'a str>,
     pub player_episodes: &'a [MediaItem],
     pub video_frame: &'a FrameSnapshot,
