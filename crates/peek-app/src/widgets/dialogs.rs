@@ -597,3 +597,259 @@ fn modal_scrim<'a>(card: Element<'a, Message>) -> Element<'a, Message> {
     .on_press(Message::CloseOverlays)
     .into()
 }
+
+pub fn update_dialog<'a>(
+    u: &'a crate::updater::UpdateState,
+    _settings: &'a peek_domain::PlaybackSettings,
+    p: PeekPalette,
+) -> Element<'a, Message> {
+    use crate::updater::{format_bytes_mb, UpdateStatus, APP_VERSION, RELEASES_PAGE_URL};
+
+    let mut body = column![].spacing(14);
+    let can_close = !matches!(u.status, UpdateStatus::Installing(_));
+
+    let header = row![
+        icon(Icon::Refresh, 18.0, p.accent),
+        text("软件更新").size(18).font(FONT_DISPLAY).color(p.text_primary),
+        Space::new().width(Length::Fill),
+        container(text(u.install_kind.label()).size(11).color(p.accent_light))
+            .padding([3, 9])
+            .style(move |_| iced::widget::container::Style {
+                background: Some(Background::Color(p.accent_soft)),
+                border: Border {
+                    color: Color { a: 0.35, ..p.accent },
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            }),
+        button(icon(Icon::Close, 14.0, p.text_secondary))
+            .on_press_maybe(can_close.then_some(Message::UpdateCloseModal))
+            .style(pill_button_style(p, false, RADIUS_CAPSULE))
+            .padding([6, 8]),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    body = body.push(header);
+
+    match &u.status {
+        UpdateStatus::Available(rel) => {
+            let notes = if rel.body.trim().is_empty() {
+                "此版本暂无附加更新说明，点击下方按钮即可自动下载并校验升级。".to_string()
+            } else {
+                rel.body.trim().to_string()
+            };
+            body = body
+                .push(
+                    row![
+                        text(format!("v{APP_VERSION}  →  {}", rel.tag_name))
+                            .size(15)
+                            .font(FONT_MONO)
+                            .color(p.accent_light),
+                        Space::new().width(Length::Fill),
+                        text(format!("约 {}", format_bytes_mb(rel.asset_size)))
+                            .size(12)
+                            .font(FONT_MONO)
+                            .color(p.text_muted),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    container(
+                        iced::widget::scrollable(
+                            text(notes).size(12.5).color(p.text_secondary),
+                        )
+                        .height(Length::Shrink),
+                    )
+                    .max_height(220.0)
+                    .width(Length::Fill)
+                    .padding(12)
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(Background::Color(p.tonal_surface)),
+                        border: Border {
+                            color: p.tonal_border,
+                            width: 1.0,
+                            radius: 12.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                )
+                .push(
+                    row![
+                        button(text("跳过此版本").size(12))
+                            .on_press(Message::UpdateSkipVersion(rel.tag_name.clone()))
+                            .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                            .padding([8, 14]),
+                        button(text("打开发布页").size(12))
+                            .on_press(Message::UpdateOpenReleasePage(Some(rel.html_url.clone())))
+                            .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                            .padding([8, 14]),
+                        Space::new().width(Length::Fill),
+                        button(text("稍后").size(12))
+                            .on_press(Message::UpdateCloseModal)
+                            .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                            .padding([8, 16]),
+                        button(text("立即更新").size(13))
+                            .on_press(Message::UpdateStartDownload)
+                            .style(primary_cta_style(p, RADIUS_CAPSULE))
+                            .padding([9, 22]),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+        }
+        UpdateStatus::Downloading {
+            release,
+            downloaded,
+            total,
+            speed_bps,
+        } => {
+            let denom = (*total).max(release.asset_size).max(1);
+            let frac = (*downloaded as f32 / denom as f32).clamp(0.0, 1.0);
+            let pct = (frac * 100.0).round() as u32;
+            let bar_w = 468.0_f32;
+            let fill_w = (bar_w * frac).max(if *downloaded > 0 { 6.0 } else { 0.0 });
+            body = body
+                .push(
+                    text(format!("正在下载 {}（{}%）", release.tag_name, pct))
+                        .size(14)
+                        .font(FONT_DISPLAY)
+                        .color(p.text_primary),
+                )
+                .push(
+                    container(
+                        container(Space::new().width(Length::Fixed(fill_w)).height(Length::Fixed(8.0)))
+                            .style(move |_| iced::widget::container::Style {
+                                background: Some(Background::Color(p.accent)),
+                                border: Border {
+                                    radius: 4.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                    )
+                    .width(Length::Fixed(bar_w))
+                    .height(Length::Fixed(8.0))
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(Background::Color(p.track_bg)),
+                        border: Border {
+                            radius: 4.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                )
+                .push(
+                    row![
+                        text(format!(
+                            "{} / {}",
+                            format_bytes_mb(*downloaded),
+                            format_bytes_mb(denom)
+                        ))
+                        .size(12)
+                        .font(FONT_MONO)
+                        .color(p.text_muted),
+                        Space::new().width(Length::Fill),
+                        text(format!("{}/s", format_bytes_mb(*speed_bps)))
+                            .size(12)
+                            .font(FONT_MONO)
+                            .color(p.accent_light),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        Space::new().width(Length::Fill),
+                        button(text("取消下载").size(12))
+                            .on_press(Message::UpdateCancelDownload)
+                            .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                            .padding([8, 18]),
+                    ],
+                );
+        }
+        UpdateStatus::Verifying(rel) => {
+            body = body.push(
+                text(format!("正在校验 {} 的 SHA-256 完整性...", rel.tag_name))
+                    .size(13.5)
+                    .color(p.text_secondary),
+            );
+        }
+        UpdateStatus::Installing(rel) => {
+            body = body.push(
+                text(format!("校验通过，正在准备安装 {} 并自动重启...", rel.tag_name))
+                    .size(13.5)
+                    .color(p.success),
+            );
+        }
+        UpdateStatus::Error(err) => {
+            body = body
+                .push(text(err.as_str()).size(13).color(p.danger))
+                .push(
+                    row![
+                        button(text("在浏览器打开").size(12))
+                            .on_press(Message::UpdateOpenReleasePage(Some(
+                                RELEASES_PAGE_URL.to_string(),
+                            )))
+                            .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                            .padding([8, 14]),
+                        Space::new().width(Length::Fill),
+                        button(text("关闭").size(12))
+                            .on_press(Message::UpdateCloseModal)
+                            .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                            .padding([8, 16]),
+                        button(text("重试检查").size(12))
+                            .on_press(Message::UpdateCheckManual)
+                            .style(primary_cta_style(p, RADIUS_CAPSULE))
+                            .padding([8, 18]),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+        }
+        UpdateStatus::Checking => {
+            body = body.push(
+                text("正在连接 GitHub Releases 检查更新...")
+                    .size(13.5)
+                    .color(p.text_secondary),
+            );
+        }
+        UpdateStatus::UpToDate | UpdateStatus::Idle => {
+            body = body
+                .push(
+                    text(format!("当前版本 v{APP_VERSION} 已是最新版本。"))
+                        .size(13.5)
+                        .color(p.success),
+                )
+                .push(row![
+                    Space::new().width(Length::Fill),
+                    button(text("关闭").size(12))
+                        .on_press(Message::UpdateCloseModal)
+                        .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                        .padding([8, 18]),
+                ]);
+        }
+    }
+
+    let card = iced::widget::opaque(
+        container(body.padding(24))
+            .width(Length::Fixed(516.0))
+            .style(move |_| smoked_panel_style(p, RADIUS_CARD + 8.0)),
+    );
+
+    let scrim = container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(|_| iced::widget::container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.08, 0.09, 0.11, 0.42))),
+            ..Default::default()
+        });
+    if can_close {
+        mouse_area(scrim)
+            .on_press(Message::UpdateCloseModal)
+            .into()
+    } else {
+        scrim.into()
+    }
+}

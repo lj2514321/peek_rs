@@ -524,6 +524,12 @@ pub struct PlaybackSettings {
     pub theme_preset: AppThemePreset,
     #[serde(default = "default_card_width_px")]
     pub card_width_px: f32,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
+    #[serde(default)]
+    pub github_mirror_prefix: String,
 }
 
 fn default_long_press_speed() -> f64 {
@@ -534,6 +540,10 @@ fn default_card_width_px() -> f32 {
     CARD_WIDTH_DEFAULT
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for PlaybackSettings {
     fn default() -> Self {
         Self {
@@ -542,6 +552,9 @@ impl Default for PlaybackSettings {
             long_press_speed: 2.0,
             theme_preset: AppThemePreset::MorandiLightSage,
             card_width_px: CARD_WIDTH_DEFAULT,
+            auto_check_updates: true,
+            skipped_update_version: None,
+            github_mirror_prefix: String::new(),
         }
     }
 }

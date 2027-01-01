@@ -18,6 +18,7 @@ pub(super) fn build(
     palette: PeekPalette,
     window: Size,
     compact: bool,
+    has_update: bool,
 ) -> Element<'static, Message> {
     let layout = motion.dock_layout(window, compact);
     let bar_h = layout.bar_height;
@@ -110,6 +111,36 @@ pub(super) fn build(
             });
 
         let mut face = stack![container(disc).center_x(diameter).center_y(stage_h)];
+        if tab == crate::messages::Tab::Settings && has_update {
+            let badge = container(Space::new().width(8.0).height(8.0)).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(palette.favorite_rose)),
+                    border: Border {
+                        color: if palette.is_light {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.92)
+                        } else {
+                            Color::from_rgba(0.10, 0.12, 0.15, 0.92)
+                        },
+                        width: 1.5,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            });
+            face = face.push(
+                container(badge)
+                    .width(Length::Fixed(diameter))
+                    .height(Length::Fixed(stage_h))
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::Start)
+                    .padding(Padding {
+                        top: ((stage_h - diameter) * 0.5 + 3.0).max(2.0),
+                        right: 4.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+            );
+        }
         let dot_alpha = (1.0 - zoom * 1.4).clamp(0.0, 1.0);
         if selected && dot_alpha > 0.02 {
             let dot = container(Space::new().width(12.0).height(3.0)).style(move |_| {

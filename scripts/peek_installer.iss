@@ -37,6 +37,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+RestartApplications=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -52,4 +53,4 @@ Name: "{autoprograms}\PEeK"; Filename: "{app}\PEeK.exe"
 Name: "{autodesktop}\PEeK"; Filename: "{app}\PEeK.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\PEeK.exe"; Description: "{cm:LaunchProgram,PEeK}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PEeK.exe"; Description: "{cm:LaunchProgram,PEeK}"; Flags: nowait postinstall

@@ -508,8 +508,89 @@ pub fn build_settings_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
         .padding(20)
         .width(Length::Fill)
         .style(move |_| panel_style(p, RADIUS_CARD)),
+        build_update_card(s, p),
     ]
     .spacing(16)
+    .into()
+}
+
+fn build_update_card<'a>(s: &ViewState<'a>, p: PeekPalette) -> Element<'a, Message> {
+    use crate::updater::{UpdateStatus, APP_VERSION};
+
+    let (status_text, status_color) = match &s.update.status {
+        UpdateStatus::Idle => (format!("当前版本 v{APP_VERSION}（启动静默检查正式版）"), p.text_muted),
+        UpdateStatus::Checking => ("正在检查 GitHub Releases...".to_string(), p.projector_sky),
+        UpdateStatus::UpToDate => (format!("当前版本 v{APP_VERSION} 已是最新版本"), p.success),
+        UpdateStatus::Available(r) => (format!("发现新版本 {}（{}）", r.tag_name, r.install_kind.label()), p.accent_light),
+        UpdateStatus::Downloading { release, downloaded, total, .. } => {
+            let denom = (*total).max(release.asset_size).max(1);
+            let pct = (*downloaded as f64 / denom as f64 * 100.0).round() as u32;
+            (format!("正在下载 {}（{}%）", release.tag_name, pct), p.accent_light)
+        }
+        UpdateStatus::Verifying(r) => (format!("正在校验 {} 的 SHA-256...", r.tag_name), p.projector_sky),
+        UpdateStatus::Installing(r) => (format!("正在安装 {} 并重启...", r.tag_name), p.success),
+        UpdateStatus::Error(e) => (e.clone(), p.danger),
+    };
+
+    let check_busy = s.update.is_busy();
+    let mut actions = row![
+        button(text(if matches!(s.update.status, UpdateStatus::Checking) { "检查中..." } else { "检查更新" }).size(12))
+            .on_press_maybe((!check_busy).then_some(Message::UpdateCheckManual))
+            .style(primary_cta_style(p, RADIUS_CAPSULE))
+            .padding([7, 16]),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if s.update.active_release().is_some() {
+        actions = actions.push(
+            button(text("查看更新").size(12))
+                .on_press(Message::UpdateOpenModal)
+                .style(pill_button_style(p, true, RADIUS_CAPSULE))
+                .padding([7, 14]),
+        );
+    }
+    actions = actions.push(
+        button(text("打开发布页").size(12))
+            .on_press(Message::UpdateOpenReleasePage(None))
+            .style(pill_button_style(p, false, RADIUS_CAPSULE))
+            .padding([7, 14]),
+    );
+
+    container(
+        column![
+            row![
+                text("软件更新").size(15).font(FONT_DISPLAY).color(p.text_primary),
+                meta_pill(format!("v{APP_VERSION}"), p, Some(p.accent_light)),
+                meta_pill(s.update.install_kind.label().to_string(), p, None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(status_text).size(12.5).color(status_color),
+            liquid_switch(
+                s.settings.auto_check_updates,
+                "启动时自动检查正式版更新（自动跟随 Windows 系统代理）",
+                Message::UpdateToggleAutoCheck,
+                p,
+            ),
+            column![
+                text("GitHub 下载加速前缀（可选，默认留空直连/走系统代理）")
+                    .size(12)
+                    .color(p.text_secondary),
+                text_input("例如 https://mirror.example.com/", &s.settings.github_mirror_prefix)
+                    .on_input(Message::UpdateMirrorChanged)
+                    .style(input_style(p))
+                    .padding([8, 12])
+                    .width(Length::Fill),
+            ]
+            .spacing(6),
+            actions,
+        ]
+        .spacing(12),
+    )
+    .padding(20)
+    .width(Length::Fill)
+    .style(move |_| panel_style(p, RADIUS_CARD))
     .into()
 }
 

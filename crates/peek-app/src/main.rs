@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod anchor_card;
 mod dock;
 mod gpu_backend;
@@ -9,11 +11,14 @@ mod motion;
 mod recommendations;
 mod theme;
 mod toast;
+mod updater;
 mod views;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::keyboard::{self, key::Named, Key, Modifiers};
@@ -53,10 +58,32 @@ fn load_window_icon() -> Option<window::Icon> {
     window::icon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console_if_needed(wants_console: bool) {
+    if !wants_console {
+        return;
+    }
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        let h = GetStdHandle(STD_OUTPUT_HANDLE);
+        if h.is_null() || h == INVALID_HANDLE_VALUE {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_parent_console_if_needed(_wants_console: bool) {}
+
 fn main() -> iced::Result {
     let start = Instant::now();
     let smoke = std::env::args().any(|a| a == "--smoke");
     let test_player = std::env::args().any(|a| a == "--test-player");
+    let debug_scroll = std::env::var_os("PEEK_DEBUG_SCROLL").is_some();
+    attach_parent_console_if_needed(smoke || test_player || debug_scroll);
 
     // Vulkan default, DX12 automatic fallback (must run before iced initializes wgpu).
     let backend = select_gpu_backend();
@@ -244,6 +271,10 @@ struct PeekApp {
     home_rail_offsets: HashMap<&'static str, f32>,
     home_rail_max_extents: HashMap<&'static str, f32>,
     shift_held: bool,
+
+    // Self-update state
+    update_state: updater::UpdateState,
+    update_download: Option<Arc<updater::UpdateDownloadHandle>>,
 }
 
 impl PeekApp {
@@ -253,6 +284,9 @@ impl PeekApp {
         let db_path = data_dir.join("peek_rs.sqlite");
         let mut storage = PeekStorage::open(&db_path)
             .unwrap_or_else(|_| PeekStorage::open_in_memory().expect("sqlite init"));
+
+        // Remove leftover PEeK.exe.old from a previous portable self-update.
+        updater::cleanup_stale_backup();
 
         // One-time read-only import of legacy Flutter PEeK JSON files.
         let import_report = import_legacy_dir(&mut storage, &data_dir).unwrap_or_default();
@@ -441,6 +475,8 @@ impl PeekApp {
             home_rail_offsets: HashMap::new(),
             home_rail_max_extents: HashMap::new(),
             shift_held: false,
+            update_state: updater::UpdateState::new(updater::detect_install_kind()),
+            update_download: None,
         };
 
         let hwnd_task = window::oldest()
@@ -502,12 +538,19 @@ impl PeekApp {
             return (app, Task::batch([hwnd_task, scale_task]));
         }
 
-        let task = if app.session.is_some() {
-            Task::batch([hwnd_task, scale_task, prune_task, app.load_home_task()])
-        } else {
-            Task::batch([hwnd_task, scale_task, prune_task])
-        };
-        (app, task)
+        let mut init_tasks = vec![hwnd_task, scale_task, prune_task];
+        if app.session.is_some() {
+            init_tasks.push(app.load_home_task());
+        }
+        if app.settings.auto_check_updates {
+            init_tasks.push(Task::perform(
+                async {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                },
+                |_| Message::UpdateCheckAuto,
+            ));
+        }
+        (app, Task::batch(init_tasks))
     }
 
     fn sync_window_frame(&mut self) {
@@ -672,6 +715,9 @@ impl PeekApp {
                 self.confirm_remove_local = None;
                 self.lib_sort_menu_open = false;
                 self.lib_filter_dialog_open = false;
+                if !matches!(self.update_state.status, updater::UpdateStatus::Installing(_)) {
+                    self.update_state.modal_open = false;
+                }
             }
             Message::OpenSearch => {
                 self.search_dropdown_open = false;
@@ -2214,6 +2260,174 @@ impl PeekApp {
                 self.motion.scroll_rail_by(rail_id, delta_x, max_x);
             }
 
+            Message::UpdateCheckAuto => {
+                if !self.settings.auto_check_updates
+                    || !matches!(self.update_state.status, updater::UpdateStatus::Idle)
+                {
+                    return Task::none();
+                }
+                let kind = self.update_state.install_kind;
+                return Task::perform(
+                    updater::check_for_update(updater::APP_VERSION, kind),
+                    |result| Message::UpdateCheckResult {
+                        manual: false,
+                        result,
+                    },
+                );
+            }
+            Message::UpdateCheckManual => {
+                if self.update_state.is_busy() {
+                    return Task::none();
+                }
+                self.update_state.status = updater::UpdateStatus::Checking;
+                let kind = self.update_state.install_kind;
+                return Task::perform(
+                    updater::check_for_update(updater::APP_VERSION, kind),
+                    |result| Message::UpdateCheckResult {
+                        manual: true,
+                        result,
+                    },
+                );
+            }
+            Message::UpdateCheckResult { manual, result } => match result {
+                Ok(Some(rel)) => {
+                    let skipped = !manual
+                        && self.settings.skipped_update_version.as_deref()
+                            == Some(rel.tag_name.as_str());
+                    if skipped {
+                        self.update_state.status = updater::UpdateStatus::UpToDate;
+                    } else {
+                        self.update_state.banner_dismissed = false;
+                        if manual {
+                            self.update_state.modal_open = true;
+                        }
+                        self.update_state.status = updater::UpdateStatus::Available(rel);
+                    }
+                }
+                Ok(None) => {
+                    self.update_state.status = updater::UpdateStatus::UpToDate;
+                    if manual {
+                        self.toast =
+                            Toast::status(format!("当前已是最新版本 v{}", updater::APP_VERSION));
+                    }
+                }
+                Err(e) => {
+                    if manual {
+                        self.update_state.status = updater::UpdateStatus::Error(e);
+                    } else {
+                        self.update_state.status = updater::UpdateStatus::Idle;
+                    }
+                }
+            },
+            Message::UpdateOpenModal => {
+                self.update_state.modal_open = true;
+            }
+            Message::UpdateCloseModal => {
+                if !matches!(self.update_state.status, updater::UpdateStatus::Installing(_)) {
+                    self.update_state.modal_open = false;
+                }
+            }
+            Message::UpdateDismissBanner => {
+                self.update_state.banner_dismissed = true;
+            }
+            Message::UpdateSkipVersion(tag) => {
+                self.settings.skipped_update_version = Some(tag.clone());
+                let _ = self.storage.save_playback_settings(&self.settings);
+                self.update_state.modal_open = false;
+                self.update_state.banner_dismissed = true;
+                self.update_state.status = updater::UpdateStatus::Idle;
+                self.toast = Toast::status(format!("已跳过版本 {tag}"));
+            }
+            Message::UpdateStartDownload => {
+                let Some(rel) = self.update_state.active_release().cloned() else {
+                    return Task::none();
+                };
+                if self.update_download.is_some() {
+                    return Task::none();
+                }
+                let handle = Arc::new(updater::UpdateDownloadHandle::new(rel.asset_size));
+                self.update_download = Some(handle.clone());
+                self.update_state.modal_open = true;
+                self.update_state.status = updater::UpdateStatus::Downloading {
+                    release: rel.clone(),
+                    downloaded: 0,
+                    total: rel.asset_size,
+                    speed_bps: 0,
+                };
+                let mirror = self.settings.github_mirror_prefix.clone();
+                let rel_ret = rel.clone();
+                return Task::perform(
+                    updater::download_and_verify(rel, mirror, handle),
+                    move |res| match res {
+                        Ok(path) => Message::UpdateDownloadFinished(Ok((rel_ret, path))),
+                        Err(e) => Message::UpdateDownloadFinished(Err(e)),
+                    },
+                );
+            }
+            Message::UpdateProgressTick => {
+                if let Some(handle) = &self.update_download {
+                    if handle.verifying.load(Ordering::Relaxed) {
+                        if let Some(rel) = self.update_state.active_release().cloned() {
+                            self.update_state.status = updater::UpdateStatus::Verifying(rel);
+                        }
+                    } else {
+                        let downloaded = handle.downloaded.load(Ordering::Relaxed);
+                        let total = handle.total.load(Ordering::Relaxed);
+                        let elapsed = handle.started_at.elapsed().as_secs_f64().max(0.05);
+                        let speed_bps = (downloaded as f64 / elapsed) as u64;
+                        if let updater::UpdateStatus::Downloading {
+                            downloaded: d,
+                            total: t,
+                            speed_bps: s,
+                            ..
+                        } = &mut self.update_state.status
+                        {
+                            *d = downloaded;
+                            if total > 0 {
+                                *t = total;
+                            }
+                            *s = speed_bps;
+                        }
+                    }
+                }
+            }
+            Message::UpdateCancelDownload => {
+                if let Some(handle) = &self.update_download {
+                    handle.cancelled.store(true, Ordering::Relaxed);
+                }
+            }
+            Message::UpdateDownloadFinished(res) => {
+                self.update_download = None;
+                match res {
+                    Ok((rel, verified_path)) => {
+                        self.update_state.status = updater::UpdateStatus::Installing(rel.clone());
+                        match updater::launch_update_and_prepare_exit(&rel, &verified_path) {
+                            Ok(()) => return iced::exit(),
+                            Err(e) => {
+                                self.update_state.status = updater::UpdateStatus::Error(e);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.update_state.status = updater::UpdateStatus::Error(e);
+                    }
+                }
+            }
+            Message::UpdateToggleAutoCheck => {
+                self.settings.auto_check_updates = !self.settings.auto_check_updates;
+                let _ = self.storage.save_playback_settings(&self.settings);
+            }
+            Message::UpdateMirrorChanged(prefix) => {
+                self.settings.github_mirror_prefix = prefix;
+                let _ = self.storage.save_playback_settings(&self.settings);
+            }
+            Message::UpdateOpenReleasePage(url) => {
+                let target = url
+                    .as_deref()
+                    .unwrap_or(updater::RELEASES_PAGE_URL);
+                updater::open_in_browser(target);
+            }
+
             Message::ClearToast => self.toast = Toast::Hidden,
             Message::ToastExpired(deadline) => self.toast.expire(deadline),
         }
@@ -2792,6 +3006,12 @@ impl PeekApp {
         });
         let mut subs = vec![geometry, keys_global, pointer];
         subs.extend(self.toast.timeout());
+        if self.update_download.is_some() {
+            subs.push(
+                iced::time::every(Duration::from_millis(120))
+                    .map(|_| Message::UpdateProgressTick),
+            );
+        }
         if self.motion.is_active() {
             subs.push(
                 iced::time::every(Duration::from_millis(16)).map(|_| Message::MotionTick),
@@ -2867,6 +3087,7 @@ impl PeekApp {
             || self.confirm_remove_local.is_some()
             || self.lib_sort_menu_open
             || self.lib_filter_dialog_open
+            || self.update_state.modal_open
         {
             let keys_close = keyboard::listen().filter_map(|event| match event {
                 keyboard::Event::KeyPressed {
@@ -3046,6 +3267,7 @@ impl PeekApp {
             rail_offsets: &self.home_rail_offsets,
             rail_max_extents: &self.home_rail_max_extents,
             shift_held: self.shift_held,
+            update: &self.update_state,
         })
     }
 }

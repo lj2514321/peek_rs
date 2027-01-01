@@ -325,5 +325,8 @@ mod tests {
         let parsed: PlaybackSettings =
             serde_json::from_str(json).expect("deserialize legacy settings");
         assert_eq!(parsed.card_width_px, peek_domain::CARD_WIDTH_DEFAULT);
+        assert!(parsed.auto_check_updates);
+        assert!(parsed.skipped_update_version.is_none());
+        assert!(parsed.github_mirror_prefix.is_empty());
     }
 }

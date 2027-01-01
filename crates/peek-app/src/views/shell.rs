@@ -30,7 +30,7 @@ use crate::widgets::controls::{glass_capsule_alpha, keycap, window_rim};
 use crate::widgets::hover_button::hover_btn;
 use crate::widgets::dialogs::{
     confirm_dialog, context_menu, library_filter_dialog, library_sort_menu, quick_connect_dialog,
-    search_dropdown, shortcuts_modal,
+    search_dropdown, shortcuts_modal, update_dialog,
 };
 use crate::widgets::smooth_scroll::{OverscrollTranslate, SmoothScrollArea};
 
@@ -134,7 +134,8 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
         || s.confirm_remove_local.is_some()
         || s.qc_modal_open
         || s.lib_sort_menu_open
-        || s.lib_filter_dialog_open;
+        || s.lib_filter_dialog_open
+        || s.update.modal_open;
 
     let raw_scrolled_body = scrollable(OverscrollTranslate::vertical(
         m.main_scroll.overscroll,
@@ -184,6 +185,32 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
         });
 
     let mut bottom_col = iced::widget::column![].spacing(10).align_x(Alignment::Center);
+    if s.update.show_banner() {
+        if let Some(rel) = s.update.active_release() {
+            let banner = container(
+                row![
+                    icon(Icon::Refresh, 14.0, p.accent),
+                    text(format!("发现新版本 {}（{}）", rel.tag_name, rel.install_kind.label()))
+                        .size(12.5)
+                        .color(p.text_primary),
+                    Space::new().width(6),
+                    button(text("查看更新").size(12))
+                        .on_press(Message::UpdateOpenModal)
+                        .style(crate::theme::primary_cta_style(p, RADIUS_CAPSULE))
+                        .padding([4, 12]),
+                    button(icon(Icon::Close, 12.0, p.text_secondary))
+                        .on_press(Message::UpdateDismissBanner)
+                        .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                        .padding([4, 6]),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .padding([7, 14]),
+            )
+            .style(move |_| smoked_panel_style(p, RADIUS_CAPSULE));
+            bottom_col = bottom_col.push(banner);
+        }
+    }
     if s.lib_bulk_mode && matches!(s.page, Page::Tab(Tab::Library)) {
         bottom_col = bottom_col.push(browse::build_bulk_action_bar(&s));
     }
@@ -209,7 +236,13 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
     let dock_layout = m.dock_layout(s.window_size, s.compact_dock);
     let retract = m.dock_retract.value.clamp(0.0, 1.0);
     if retract < 0.96 {
-        bottom_col = bottom_col.push(dock::build(m, p, s.window_size, s.compact_dock));
+        bottom_col = bottom_col.push(dock::build(
+            m,
+            p,
+            s.window_size,
+            s.compact_dock,
+            s.update.has_badge(),
+        ));
     }
 
     let dock_sink_px = retract * 88.0;
@@ -366,6 +399,9 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
             s.lib_filter_year_error,
             p,
         ));
+    }
+    if s.update.modal_open {
+        root_layers = root_layers.push(update_dialog(s.update, s.settings, p));
     }
 
     if s.rounded_window {

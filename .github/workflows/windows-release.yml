@@ -76,6 +76,8 @@ jobs:
         run: cargo test --workspace --no-fail-fast -- --skip render_session_inits_gpu_interop_and_draws_test_pattern --skip headless_libmpv_lifecycle_and_properties
 
       - name: Build release binary (with embedded PE icon & VersionInfo)
+        env:
+          PEEK_RELEASE_VERSION: ${{ steps.meta.outputs.APP_VERSION }}
         run: cargo build --release -p peek-app
 
       - name: Download pinned libmpv-2.dll

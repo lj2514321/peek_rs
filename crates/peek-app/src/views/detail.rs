@@ -1613,6 +1613,7 @@ mod tests {
         let frame = peek_mpv::FrameSnapshot::default();
         let page_enum = crate::messages::Page::Detail;
         let local_draft = crate::local_library::LibraryDraft::default();
+        let default_update = crate::updater::UpdateState::new(crate::updater::InstallKind::Portable);
 
         for width in [1280.0, 720.0] {
             let s = ViewState {
@@ -1724,6 +1725,7 @@ mod tests {
                 rail_offsets: &empty_rails,
                 rail_max_extents: &empty_rails,
                 shift_held: false,
+                update: &default_update,
             };
             let mut el = build_detail_page(&s);
             let mut tree = Tree::new(el.as_widget());

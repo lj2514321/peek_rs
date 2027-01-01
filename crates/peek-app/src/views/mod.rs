@@ -161,6 +161,7 @@ pub struct ViewState<'a> {
     pub rail_offsets: &'a HashMap<&'static str, f32>,
     pub rail_max_extents: &'a HashMap<&'static str, f32>,
     pub shift_held: bool,
+    pub update: &'a crate::updater::UpdateState,
 }
 
 pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
@@ -269,7 +270,7 @@ mod tests {
                     };
                 }
                 let geometry = motion.dock_layout(window, compact);
-                let mut dock = dock::build(&motion, palette, window, compact);
+                let mut dock = dock::build(&motion, palette, window, compact, false);
                 let mut tree = Tree::new(dock.as_widget());
                 let node = dock.as_widget_mut().layout(
                     &mut tree, &renderer, &Limits::new(Size::ZERO, window),

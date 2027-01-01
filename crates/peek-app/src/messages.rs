@@ -235,6 +235,25 @@ pub enum Message {
     RailScroll { rail_id: &'static str, delta_x: f32 },
     RailScrolled { rail_id: &'static str, x: f32, max_x: f32 },
 
+    // Self-update (GitHub Releases)
+    UpdateCheckAuto,
+    UpdateCheckManual,
+    UpdateCheckResult {
+        manual: bool,
+        result: Result<Option<crate::updater::ReleaseInfo>, String>,
+    },
+    UpdateOpenModal,
+    UpdateCloseModal,
+    UpdateDismissBanner,
+    UpdateSkipVersion(String),
+    UpdateStartDownload,
+    UpdateProgressTick,
+    UpdateCancelDownload,
+    UpdateDownloadFinished(Result<(crate::updater::ReleaseInfo, std::path::PathBuf), String>),
+    UpdateToggleAutoCheck,
+    UpdateMirrorChanged(String),
+    UpdateOpenReleasePage(Option<String>),
+
     // Dismiss snack / status
     ClearToast,
     ToastExpired(std::time::Instant),
