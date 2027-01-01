@@ -45,6 +45,8 @@ pub enum Icon {
     QrCode,
     Info,
     Alert,
+    Palette,
+    Account,
     // Player HUD (Material Symbols Rounded parity with f:\embyplayer playback_controls.dart)
     ArrowBack,
     Replay10,
@@ -105,6 +107,8 @@ impl Icon {
             Self::QrCode => r#"<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 14h2v6h-4v-2M14 18h2v2h-2z"/>"#,
             Self::Info => r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>"#,
             Self::Alert => r#"<path d="M12 4 3 19h18z"/><path d="M12 10v4M12 17h.01"/>"#,
+            Self::Palette => r#"<path d="M12 3a9 9 0 1 0 0 18h1.1a1.9 1.9 0 0 0 1.9-1.9c0-.5-.2-.9-.5-1.2a1.8 1.8 0 0 1 1.3-3h1.2A4 4 0 0 0 21 11c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.2" r="1.1" fill="currentColor" stroke="none"/><circle cx="10.2" cy="7.8" r="1.1" fill="currentColor" stroke="none"/><circle cx="14.4" cy="7.8" r="1.1" fill="currentColor" stroke="none"/><circle cx="17" cy="11.2" r="1.1" fill="currentColor" stroke="none"/>"#,
+            Self::Account => r#"<circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 19.8a7.2 7.2 0 0 1 14.4 0"/>"#,
             Self::ArrowBack => r#"<path d="M20 12H4.5"/><path d="m11 5-7 7 7 7"/>"#,
             // Clockwise / counter-clockwise ring with a left- (replay) or right- (forward) pointing head and "10".
             Self::Replay10 => r#"<path d="M12 5a7 7 0 1 0 7 7"/><path d="M12 11V5M12 1 7 6l5 5"/><path d="M9.2 11.6l1.2-.7v4.6"/><ellipse cx="13.9" cy="13.3" rx="1.8" ry="2.4"/>"#,
@@ -170,6 +174,7 @@ mod tests {
             Icon::Diagnostics, Icon::Audio, Icon::Subtitles, Icon::Speed,
             Icon::History, Icon::Trash, Icon::Plus, Icon::Filter, Icon::Sort,
             Icon::SelectAll, Icon::QrCode, Icon::Info, Icon::Alert,
+            Icon::Palette, Icon::Account,
             Icon::ArrowBack, Icon::Replay10, Icon::Forward10, Icon::SkipPrevious,
             Icon::SkipNext, Icon::Episodes, Icon::Bookmarks, Icon::GraphicEq,
             Icon::SubtitlesOff, Icon::VolumeLow, Icon::ChevronUp, Icon::ChevronDown,

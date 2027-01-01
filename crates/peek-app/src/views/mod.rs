@@ -20,7 +20,7 @@ use peek_domain::{
 use peek_mpv::{FrameSnapshot, TrackInfo};
 
 use crate::gpu_backend::BackendChoice;
-use crate::messages::{LibraryShelf, Message, Page, PlayerPopover};
+use crate::messages::{LibraryShelf, Message, Page, PlayerPopover, SettingsSection};
 use crate::motion::MotionState;
 use crate::theme::PeekPalette;
 
@@ -33,6 +33,9 @@ pub struct ViewState<'a> {
     pub session: Option<&'a AuthenticatedServer>,
     pub saved_servers: &'a [ServerProfile],
     pub settings: &'a PlaybackSettings,
+    pub settings_section: SettingsSection,
+    pub settings_storage_advanced: bool,
+    pub settings_updates_advanced: bool,
     pub backend: &'a BackendChoice,
     pub cache_count: usize,
     pub toast: Option<&'a str>,

@@ -1344,7 +1344,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let p_b = vec2<f32>((in.uv.x - 0.84) * aspect, in.uv.y - 0.82);
     let da = exp(-dot(p_a, p_a) * 1.65) * u.glow_a.w;
     let db = exp(-dot(p_b, p_b) * 1.85) * u.glow_b.w;
-    let col = u.base_color.rgb + u.glow_a.rgb * da + u.glow_b.rgb * db;
+    let base = u.base_color.rgb;
+    let sum_d = da + db;
+    let glow_add = u.glow_a.rgb * da + u.glow_b.rgb * db;
+    let dark_col = base + glow_add;
+    let wash_dir = glow_add / max(sum_d, 1e-4);
+    let light_col = mix(base, wash_dir, clamp(sum_d * 1.10, 0.0, 0.42));
+    let col = mix(dark_col, light_col, clamp(u.params.y, 0.0, 1.0));
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 "#;
@@ -1363,6 +1369,7 @@ pub struct AmbientBackdropPrimitive {
     pub base_color: [f32; 3],
     pub glow_a: [f32; 4],
     pub glow_b: [f32; 4],
+    pub is_light: bool,
 }
 
 pub struct AmbientBackdropPipeline {
@@ -1432,7 +1439,7 @@ impl shader::Primitive for AmbientBackdropPrimitive {
             base_color: [self.base_color[0], self.base_color[1], self.base_color[2], 1.0],
             glow_a: self.glow_a,
             glow_b: self.glow_b,
-            params: [aspect, 0.0, 0.0, 0.0],
+            params: [aspect, if self.is_light { 1.0 } else { 0.0 }, 0.0, 0.0],
         };
         queue.write_buffer(&pipeline.buf, 0, bytemuck::bytes_of(&u));
     }

@@ -99,10 +99,10 @@ impl PeekPalette {
                 surface_high: Color::from_rgba(1.0, 1.0, 1.0, 0.90),
                 outline: Color::from_rgba(0.18, 0.20, 0.22, 0.18),
                 text_primary: Color::from_rgb8(0x28, 0x2D, 0x32),
-                text_secondary: Color::from_rgba(0.157, 0.176, 0.196, 0.80),
-                text_muted: Color::from_rgba(0.243, 0.267, 0.282, 0.64),
+                text_secondary: Color::from_rgba(0.157, 0.176, 0.196, 0.82),
+                text_muted: Color::from_rgba(0.243, 0.267, 0.282, 0.86),
                 accent: Color::from_rgb8(0x6A, 0x7E, 0x71),
-                accent_light: Color::from_rgb8(0x56, 0x6A, 0x5D),
+                accent_light: Color::from_rgb8(0x45, 0x5A, 0x4D),
                 on_accent: Color::from_rgb8(0xF8, 0xF6, 0xF2),
                 accent_soft: Color::from_rgba(0.416, 0.494, 0.443, 0.18),
                 projector_sky: Color::from_rgb8(0x5E, 0x79, 0x91),
@@ -110,8 +110,8 @@ impl PeekPalette {
                 rating_gold: Color::from_rgb8(0x9B, 0x7B, 0x49),
                 favorite_rose: Color::from_rgb8(0xAD, 0x6D, 0x75),
                 warning: Color::from_rgb8(0xA6, 0x7B, 0x3E),
-                success: Color::from_rgb8(0x4D, 0x80, 0x67),
-                danger: Color::from_rgb8(0xAC, 0x5B, 0x5B),
+                success: Color::from_rgb8(0x3E, 0x6D, 0x56),
+                danger: Color::from_rgb8(0x9E, 0x4E, 0x4E),
                 glass_tint: Color::from_rgba(0.985, 0.980, 0.968, 0.27),
                 dock_tint: Color::from_rgba(0.975, 0.968, 0.952, 0.28),
                 scrim_rgb: [0.906, 0.890, 0.863],
@@ -121,7 +121,7 @@ impl PeekPalette {
                 menu_bottom: Color::from_rgba(0.933, 0.918, 0.890, 0.98),
                 shadow_color: Color::from_rgba(0.16, 0.15, 0.13, 0.18),
                 card_badge_bg: Color::from_rgba(0.973, 0.965, 0.949, 0.88),
-                track_bg: Color::from_rgba(0.18, 0.20, 0.22, 0.16),
+                track_bg: Color::from_rgba(0.18, 0.20, 0.22, 0.34),
             },
             AppThemePreset::ChampagneCinema => Self {
                 is_light: false,
@@ -136,19 +136,19 @@ impl PeekPalette {
                 surface_high: Color::from_rgba(0.957, 0.941, 0.918, 0.27),
                 outline: Color::from_rgba(0.957, 0.941, 0.918, 0.34),
                 text_primary: Color::from_rgb8(0xF5, 0xF2, 0xEC),
-                text_secondary: Color::from_rgba(0.949, 0.933, 0.906, 0.85),
-                text_muted: Color::from_rgba(0.855, 0.839, 0.812, 0.70),
+                text_secondary: Color::from_rgba(0.949, 0.933, 0.906, 0.92),
+                text_muted: Color::from_rgba(0.940, 0.924, 0.896, 0.88),
                 accent: Color::from_rgb8(0xD8, 0xBF, 0xA0),
                 accent_light: Color::from_rgb8(0xE7, 0xD3, 0xBA),
                 on_accent: Color::from_rgb8(0x24, 0x1F, 0x19),
                 accent_soft: Color::from_rgba(0.847, 0.749, 0.627, 0.24),
-                projector_sky: Color::from_rgb8(0x9A, 0xB0, 0xBF),
+                projector_sky: Color::from_rgb8(0xC6, 0xDD, 0xEC),
                 glow_blue: Color::from_rgb8(0x9A, 0xB0, 0xBF),
                 rating_gold: Color::from_rgb8(0xDE, 0xC5, 0x9A),
                 favorite_rose: Color::from_rgb8(0xCE, 0x9A, 0xA0),
-                warning: Color::from_rgb8(0xD9, 0xB4, 0x82),
-                success: Color::from_rgb8(0x8F, 0xB5, 0xA2),
-                danger: Color::from_rgb8(0xD1, 0x90, 0x90),
+                warning: Color::from_rgb8(0xF2, 0xD6, 0xA6),
+                success: Color::from_rgb8(0xBC, 0xE6, 0xD0),
+                danger: Color::from_rgb8(0xF7, 0xCE, 0xCE),
                 glass_tint: Color::from_rgba(0.165, 0.188, 0.227, 0.24),
                 dock_tint: Color::from_rgba(0.149, 0.173, 0.212, 0.26),
                 scrim_rgb: [0.137, 0.157, 0.188],
@@ -173,19 +173,19 @@ impl PeekPalette {
                 surface_high: Color::from_rgba(0.969, 0.945, 0.914, 0.28),
                 outline: Color::from_rgba(0.969, 0.945, 0.914, 0.34),
                 text_primary: Color::from_rgb8(0xF7, 0xF2, 0xEB),
-                text_secondary: Color::from_rgba(0.957, 0.929, 0.894, 0.85),
-                text_muted: Color::from_rgba(0.859, 0.824, 0.780, 0.72),
+                text_secondary: Color::from_rgba(0.957, 0.929, 0.894, 0.92),
+                text_muted: Color::from_rgba(0.940, 0.910, 0.878, 0.88),
                 accent: Color::from_rgb8(0xD9, 0xB4, 0x9C),
                 accent_light: Color::from_rgb8(0xE8, 0xC9, 0xB5),
                 on_accent: Color::from_rgb8(0x24, 0x1C, 0x17),
                 accent_soft: Color::from_rgba(0.851, 0.706, 0.612, 0.25),
-                projector_sky: Color::from_rgb8(0xA8, 0xB3, 0xA2),
+                projector_sky: Color::from_rgb8(0xCE, 0xDC, 0xCB),
                 glow_blue: Color::from_rgb8(0xA8, 0xB3, 0xA2),
                 rating_gold: Color::from_rgb8(0xDF, 0xC3, 0x9B),
                 favorite_rose: Color::from_rgb8(0xD2, 0x9C, 0xA2),
-                warning: Color::from_rgb8(0xD9, 0xB4, 0x82),
-                success: Color::from_rgb8(0x9E, 0xB5, 0xA3),
-                danger: Color::from_rgb8(0xD3, 0x8E, 0x8C),
+                warning: Color::from_rgb8(0xF2, 0xD6, 0xA6),
+                success: Color::from_rgb8(0xC2, 0xE5, 0xCE),
+                danger: Color::from_rgb8(0xF7, 0xCE, 0xCE),
                 glass_tint: Color::from_rgba(0.204, 0.184, 0.173, 0.25),
                 dock_tint: Color::from_rgba(0.188, 0.169, 0.157, 0.26),
                 scrim_rgb: [0.169, 0.157, 0.149],
@@ -422,8 +422,14 @@ pub fn slider_style(
             handle: iced::widget::slider::Handle {
                 shape: iced::widget::slider::HandleShape::Circle { radius: 6.5 },
                 background: Background::Color(Color::WHITE),
-                border_width: if active { 2.0 } else { 1.0 },
-                border_color: if active { p.accent } else { p.outline },
+                border_width: if active { 2.0 } else { 1.3 },
+                border_color: if active {
+                    p.accent
+                } else if p.is_light {
+                    Color { a: 0.60, ..p.accent }
+                } else {
+                    Color { a: 0.55, ..p.outline }
+                },
             },
         }
     }
@@ -458,11 +464,17 @@ pub fn pill_button_style(
         iced::widget::button::Style {
             background: Some(Background::Color(bg)),
             text_color: if active {
-                p.accent_light
+                if p.is_light {
+                    p.accent_light
+                } else {
+                    p.text_primary
+                }
             } else if hovered {
                 p.text_primary
-            } else {
+            } else if p.is_light {
                 p.text_secondary
+            } else {
+                p.text_primary
             },
             border: Border {
                 color: border_color,
@@ -629,6 +641,93 @@ pub fn input_style(
             placeholder: p.text_muted,
             value: p.text_primary,
             selection: p.accent_soft,
+        }
+    }
+}
+
+/// Palette-matched `pick_list` field matching `input_style`.
+pub fn pick_list_style(
+    p: PeekPalette,
+) -> impl Fn(&iced::Theme, iced::widget::pick_list::Status) -> iced::widget::pick_list::Style {
+    use iced::widget::pick_list::{Status, Style};
+    move |_, status| {
+        let opened = matches!(status, Status::Opened { .. });
+        let hovered = matches!(status, Status::Hovered);
+        Style {
+            text_color: p.text_primary,
+            placeholder_color: p.text_muted,
+            handle_color: if opened || hovered {
+                p.accent_light
+            } else {
+                p.text_secondary
+            },
+            background: Background::Color(if p.is_light {
+                Color::from_rgba(
+                    1.0,
+                    1.0,
+                    1.0,
+                    if opened {
+                        0.90
+                    } else if hovered {
+                        0.80
+                    } else {
+                        0.62
+                    },
+                )
+            } else {
+                Color::from_rgba(
+                    1.0,
+                    1.0,
+                    1.0,
+                    if opened {
+                        0.15
+                    } else if hovered {
+                        0.12
+                    } else {
+                        0.08
+                    },
+                )
+            }),
+            border: Border {
+                color: if opened {
+                    p.accent
+                } else if hovered {
+                    p.outline
+                } else {
+                    p.tonal_border
+                },
+                width: if opened { 1.5 } else { 1.0 },
+                radius: RADIUS_INPUT.into(),
+            },
+        }
+    }
+}
+
+/// Smoked translucent dropdown menu panel matching `smoked_panel_style`.
+pub fn pick_list_menu_style(p: PeekPalette) -> impl Fn(&iced::Theme) -> iced::widget::overlay::menu::Style {
+    move |_| {
+        let grad = Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, p.menu_top)
+            .add_stop(1.0, p.menu_bottom);
+        iced::widget::overlay::menu::Style {
+            background: Background::Gradient(grad.into()),
+            border: Border {
+                color: if p.is_light {
+                    Color::from_rgba(0.18, 0.20, 0.22, 0.14)
+                } else {
+                    Color::from_rgba(0.957, 0.941, 0.918, 0.20)
+                },
+                width: 1.0,
+                radius: RADIUS_MENU.into(),
+            },
+            text_color: p.text_primary,
+            selected_text_color: if p.is_light { p.accent_light } else { p.text_primary },
+            selected_background: Background::Color(p.accent_soft),
+            shadow: Shadow {
+                color: p.shadow_color,
+                offset: Vector::new(0.0, 10.0),
+                blur_radius: 24.0,
+            },
         }
     }
 }

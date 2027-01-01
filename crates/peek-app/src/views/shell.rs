@@ -982,6 +982,7 @@ impl shader::Program<Message> for AmbientProgram {
             base_color: self.base_color,
             glow_a: [ga[0], ga[1], ga[2], self.intensity_a],
             glow_b: [gb[0], gb[1], gb[2], self.intensity_b],
+            is_light: self.preset == AppThemePreset::MorandiLightSage,
         }
     }
 }

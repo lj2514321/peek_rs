@@ -153,6 +153,27 @@ fn side_poster_timeout_does_not_block_a_ready_front() {
 }
 
 #[test]
+fn settings_section_and_advanced_disclosure_state_toggle_independently() {
+    let dir = TestDir::new("settings_sections");
+    let mut app = app(&dir);
+    assert_eq!(app.settings_section, SettingsSection::Appearance);
+    assert!(!app.settings_storage_advanced);
+    assert!(!app.settings_updates_advanced);
+
+    let _ = app.update(Message::SettingsSelectSection(SettingsSection::Updates));
+    assert_eq!(app.settings_section, SettingsSection::Updates);
+
+    let _ = app.update(Message::SettingsToggleAdvanced(SettingsSection::Updates));
+    assert!(app.settings_updates_advanced && !app.settings_storage_advanced);
+
+    let _ = app.update(Message::SettingsToggleAdvanced(SettingsSection::Storage));
+    assert!(app.settings_storage_advanced && app.settings_updates_advanced);
+
+    let _ = app.update(Message::SettingsToggleAdvanced(SettingsSection::Updates));
+    assert!(!app.settings_updates_advanced && app.settings_storage_advanced);
+}
+
+#[test]
 fn cancel_wins_over_queued_download_success() {
     let dir = TestDir::new("cancel");
     let mut app = app(&dir);

@@ -15,6 +15,16 @@ pub enum Tab {
     Settings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    Appearance,
+    Playback,
+    Account,
+    Storage,
+    Updates,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerPopover {
     None,
@@ -207,6 +217,8 @@ pub enum Message {
     LocalResolveStrm(String),
 
     // Settings
+    SettingsSelectSection(SettingsSection),
+    SettingsToggleAdvanced(SettingsSection),
     SetThemePreset(AppThemePreset),
     SetBitrate(PlaybackBitrate),
     SetHwdec(HardwareDecodingMode),

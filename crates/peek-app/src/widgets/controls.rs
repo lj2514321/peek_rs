@@ -3,7 +3,7 @@
 //! - `hud_keycap`: 10.5px keycap badge for player HUD tooltips
 //! - `hud_tooltip`: 350ms keycap tooltip for player HUD controls (`PeekKeycapTooltip` parity)
 //! - `meta_pill`: quiet L1 tonal metadata chip
-//! - `liquid_switch`: tactile pill toggle styled for M3 & dark Morandi palettes
+//! - `liquid_toggle`: tactile pill toggle styled for M3 & dark Morandi palettes
 //! - `glass_capsule` / `glass_capsule_alpha`: real `uBackdrop` refraction pills
 //! - `window_rim`: theme-aware 1px native rounded-window specular rim
 
@@ -19,6 +19,7 @@ use crate::messages::Message;
 use crate::theme::{
     PeekPalette, FONT_DISPLAY, FONT_MONO, RADIUS_BADGE, RADIUS_WINDOW,
 };
+use crate::widgets::hover_button::hover_btn;
 
 pub fn keycap<'a>(label: &'a str, p: PeekPalette) -> Element<'a, Message> {
     container(
@@ -102,10 +103,15 @@ pub fn hud_tooltip<'a>(
 
 pub fn meta_pill<'a>(label: String, p: PeekPalette, color: Option<Color>) -> Element<'a, Message> {
     let fg = color.unwrap_or(p.text_secondary);
+    let bg = if p.is_light {
+        p.tonal_surface
+    } else {
+        p.card_badge_bg
+    };
     container(text(label).size(11).color(fg))
         .padding([3, 9])
         .style(move |_| iced::widget::container::Style {
-            background: Some(Background::Color(p.tonal_surface)),
+            background: Some(Background::Color(bg)),
             border: Border {
                 color: p.tonal_border,
                 width: 1.0,
@@ -141,10 +147,9 @@ pub fn page_header<'a>(
     r.into()
 }
 
-/// Rest-to-lens inspired pill toggle switch (`PeekLiquidSwitch` visual parity).
-pub fn liquid_switch<'a>(
+/// Label-less rest-to-lens pill toggle switch (`PeekLiquidSwitch` visual parity) for setting rows.
+pub fn liquid_toggle<'a>(
     on: bool,
-    label: &'a str,
     on_press: Message,
     p: PeekPalette,
 ) -> Element<'a, Message> {
@@ -154,8 +159,12 @@ pub fn liquid_switch<'a>(
             background: Some(Background::Color(Color::WHITE)),
             border: Border {
                 radius: 9.0.into(),
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.10),
-                width: 0.5,
+                color: if p.is_light {
+                    Color::from_rgba(0.18, 0.20, 0.22, 0.30)
+                } else {
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.18)
+                },
+                width: if p.is_light { 0.9 } else { 0.7 },
             },
             shadow: iced::Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
@@ -189,18 +198,15 @@ pub fn liquid_switch<'a>(
             ..Default::default()
         });
 
-    button(
-        row![track, text(label).size(13).color(p.text_secondary)]
-            .spacing(12)
-            .align_y(Alignment::Center),
+    hover_btn(
+        button(track)
+            .on_press(on_press)
+            .padding(0)
+            .style(|_, _| button::Style {
+                background: None,
+                ..Default::default()
+            }),
     )
-    .on_press(on_press)
-    .padding([4, 6])
-    .style(|_, _| button::Style {
-        background: None,
-        ..Default::default()
-    })
-    .into()
 }
 
 pub struct RealGlassPillProgram {

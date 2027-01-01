@@ -44,7 +44,7 @@ use dock::tab_index;
 use gpu_backend::{select_gpu_backend, BackendChoice};
 use image_cache::{cache_key_for_url, load_image_rgba, prune_default_disk_cache, ImageCache};
 use local_library::LibraryDraft;
-use messages::{HomeFeed, LibraryShelf, Message, Page, PlayerPopover, Tab};
+use messages::{HomeFeed, LibraryShelf, Message, Page, PlayerPopover, SettingsSection, Tab};
 use motion::MotionState;
 use recommendations::{DailyPicks, PicksRequest, PicksResult};
 use theme::PeekPalette;
@@ -275,6 +275,11 @@ struct PeekApp {
     home_rail_max_extents: HashMap<&'static str, f32>,
     shift_held: bool,
 
+    // Settings page 2-level navigation & session-only advanced disclosure
+    settings_section: SettingsSection,
+    settings_storage_advanced: bool,
+    settings_updates_advanced: bool,
+
     // Self-update state
     update_state: updater::UpdateState,
     update_download: Option<Arc<updater::UpdateDownloadHandle>>,
@@ -486,6 +491,9 @@ impl PeekApp {
             home_rail_offsets: HashMap::new(),
             home_rail_max_extents: HashMap::new(),
             shift_held: false,
+            settings_section: SettingsSection::default(),
+            settings_storage_advanced: false,
+            settings_updates_advanced: false,
             update_state: updater::UpdateState::new(updater::detect_install_kind()),
             update_download: None,
         };
@@ -2112,6 +2120,26 @@ impl PeekApp {
                 self.cache_count = self.storage.cache_count().unwrap_or(0);
                 self.toast = Toast::status("已清理媒体与图片内存缓存");
             }
+            Message::SettingsSelectSection(section) => {
+                if self.settings_section != section {
+                    self.settings_section = section;
+                    self.motion.main_scroll.jump_to(0.0);
+                    self.current_scroll_y = 0.0;
+                    return iced::widget::operation::scroll_to(
+                        iced::widget::Id::new("main_scroll"),
+                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                }
+            }
+            Message::SettingsToggleAdvanced(section) => match section {
+                SettingsSection::Storage => {
+                    self.settings_storage_advanced = !self.settings_storage_advanced;
+                }
+                SettingsSection::Updates => {
+                    self.settings_updates_advanced = !self.settings_updates_advanced;
+                }
+                _ => {}
+            },
 
             // Images
             Message::ImageLoaded(key, payload) => {
@@ -3261,6 +3289,9 @@ impl PeekApp {
             session: self.session.as_ref(),
             saved_servers: &self.saved_servers,
             settings: &self.settings,
+            settings_section: self.settings_section,
+            settings_storage_advanced: self.settings_storage_advanced,
+            settings_updates_advanced: self.settings_updates_advanced,
             backend: &self.backend,
             cache_count: self.cache_count,
             toast: self.toast.text(),
