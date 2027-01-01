@@ -2665,7 +2665,7 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "peek-api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "peek-domain",
  "reqwest",
@@ -2678,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "peek-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hex",
  "iced",
@@ -2702,7 +2702,7 @@ dependencies = [
 
 [[package]]
 name = "peek-domain"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "thiserror 2.0.28",
@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "peek-gpu"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "iced",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "peek-local"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "peek-domain",
  "thiserror 2.0.28",
@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "peek-mpv"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libloading",
  "peek-domain",
@@ -2745,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "peek-spike"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "iced",
  "libloading",
@@ -2759,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "peek-storage"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "peek-domain",
  "rusqlite",
@@ -2772,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "peek-win32"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "windows 0.58.0",
 ]
