@@ -1,12 +1,43 @@
 use super::{append_path, authenticated_headers, read_str, EmbyClient, TICKS_PER_MS};
 use peek_domain::{
-    AuthenticatedServer, MediaLibraryError, PlaybackMethod, PlaybackPlan, PlaybackSettings,
+    AuthenticatedServer, MediaItem, MediaLibraryError, PlaybackMethod, PlaybackPlan,
+    PlaybackSettings,
 };
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::RequestBuilder;
 use serde_json::{json, Value};
 use std::time::Duration;
 use url::Url;
+
+pub(super) fn is_strm_source(item: &MediaItem, preferred_id: Option<&str>) -> bool {
+    fn strm(container: Option<&str>, path: Option<&str>) -> bool {
+        let strm_container = container.is_some_and(|value| {
+            value
+                .split(',')
+                .any(|c| c.trim().eq_ignore_ascii_case("strm"))
+        });
+        strm_container
+            || path.is_some_and(|path| {
+                let path = path.trim();
+                path.rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("strm"))
+                    || Url::parse(path).is_ok_and(|uri| is_http(&uri))
+            })
+    }
+
+    let item_is_strm = strm(item.container.as_deref(), item.source_path.as_deref());
+    let preferred =
+        preferred_id.and_then(|id| item.media_sources.iter().find(|source| source.id == id));
+    if let Some(source) = preferred {
+        return strm(source.container.as_deref(), source.path.as_deref())
+            || (source.path.is_none() && item_is_strm);
+    }
+    item_is_strm
+        || item
+            .media_sources
+            .iter()
+            .any(|source| strm(source.container.as_deref(), source.path.as_deref()))
+}
 
 pub(super) async fn resolve_plan(
     client: &EmbyClient,
@@ -15,6 +46,7 @@ pub(super) async fn resolve_plan(
     preferred_source_id: Option<&str>,
     start_position_ms: u64,
     settings: &PlaybackSettings,
+    prefer_get: bool,
 ) -> Result<PlaybackPlan, MediaLibraryError> {
     let base = &session.server.api_base_uri;
     let url = append_path(base, &format!("Items/{item_id}/PlaybackInfo"))?;
@@ -62,26 +94,74 @@ pub(super) async fn resolve_plan(
         .query(&user)
         .timeout(Duration::from_secs(30))
         .json(&body);
-    let info = match request_info(client, post).await {
-        Ok(info) => info,
-        Err(MediaLibraryError::Unauthorized) => return Err(MediaLibraryError::Unauthorized),
-        Err(_) => {
-            let mut query = vec![
-                ("UserId", session.user_id.clone()),
-                ("StartTimeTicks", start_ticks.to_string()),
-                ("MaxStreamingBitrate", max_bitrate.to_string()),
-                ("IsPlayback", "true".into()),
-                ("AutoOpenLiveStream", "true".into()),
-            ];
-            if let Some(id) = preferred_source_id {
-                query.push(("MediaSourceId", id.into()));
-            }
-            let get = client.http.get(url).headers(headers).query(&query);
-            request_info(client, get).await?
-        }
+    let mut query = vec![
+        ("UserId", session.user_id.clone()),
+        ("StartTimeTicks", start_ticks.to_string()),
+        ("MaxStreamingBitrate", max_bitrate.to_string()),
+        ("IsPlayback", "true".into()),
+        ("AutoOpenLiveStream", "true".into()),
+    ];
+    if let Some(id) = preferred_source_id {
+        query.push(("MediaSourceId", id.into()));
+    }
+    let get = || {
+        client
+            .http
+            .get(url.clone())
+            .headers(headers.clone())
+            .query(&query)
+    };
+    let attempt = |request| async move {
+        request_info(client, request).await.and_then(|info| {
+            build_plan(
+                session,
+                item_id,
+                preferred_source_id,
+                start_position_ms,
+                settings,
+                &info,
+            )
+        })
     };
 
-    let play_session_id = read_str(&info, "PlaySessionId");
+    // A plain GET can expose the external source without going through the
+    // POST client profile path. Keep the profile-based result preferred for
+    // server-backed streams so their compatibility and quality are preserved.
+    let early_get = if prefer_get {
+        match attempt(get()).await {
+            Ok((plan, true))
+                if preferred_source_id
+                    .is_none_or(|id| plan.media_source_id.as_deref() == Some(id)) =>
+            {
+                return Ok(plan);
+            }
+            Err(MediaLibraryError::Unauthorized) => return Err(MediaLibraryError::Unauthorized),
+            result => Some(result),
+        }
+    } else {
+        None
+    };
+    match attempt(post).await {
+        Ok((plan, _)) => Ok(plan),
+        Err(MediaLibraryError::Unauthorized) => Err(MediaLibraryError::Unauthorized),
+        Err(error) => match early_get {
+            Some(Ok((plan, _))) => Ok(plan),
+            Some(Err(_)) => Err(error),
+            None => attempt(get()).await.map(|(plan, _)| plan),
+        },
+    }
+}
+
+fn build_plan(
+    session: &AuthenticatedServer,
+    item_id: &str,
+    preferred_source_id: Option<&str>,
+    start_position_ms: u64,
+    settings: &PlaybackSettings,
+    info: &Value,
+) -> Result<(PlaybackPlan, bool), MediaLibraryError> {
+    let base = &session.server.api_base_uri;
+    let play_session_id = read_str(info, "PlaySessionId");
     let sources = info
         .get("MediaSources")
         .and_then(Value::as_array)
@@ -131,7 +211,7 @@ pub(super) async fn resolve_plan(
         }
     }
 
-    Ok(PlaybackPlan {
+    let plan = PlaybackPlan {
         item_id: item_id.into(),
         media_source_id: Some(read_str(source, "Id").unwrap_or_else(|| item_id.into())),
         play_session_id,
@@ -141,7 +221,8 @@ pub(super) async fn resolve_plan(
         start_position_ms,
         hwdec: settings.hardware_decoding_mode,
         is_remote: true,
-    })
+    };
+    Ok((plan, external))
 }
 
 async fn request_info(
@@ -428,6 +509,91 @@ mod tests {
             ]
         );
         assert!(!format!("{plan:?}").contains("sig="));
+    }
+
+    #[tokio::test]
+    async fn known_strm_uses_a_single_get_with_the_source_headers() {
+        let url = "https://media.example.test/main.m3u8?signature=a%2Bb";
+        let (session, server) = mock_info(vec![(
+            "200 OK",
+            json!({
+                "MediaSources": [{
+                    "Id": "remote",
+                    "Protocol": "Http",
+                    "Path": url,
+                    "RequiredHttpHeaders": {"User-Agent": "PEeK test"}
+                }]
+            }),
+        )])
+        .await;
+        let client = EmbyClient::new(SessionExpiryCoordinator::default()).unwrap();
+        let item = parse_test_item(
+            &session,
+            json!({"Path": "D:/media/film.STRM", "Container": "mkv"}),
+        );
+        let plan = client
+            .resolve_playback_plan_for_item(
+                &session,
+                &item,
+                Some("remote"),
+                1234,
+                &PlaybackSettings::default(),
+            )
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert!(requests[0]
+            .0
+            .starts_with("GET /emby/Items/item/PlaybackInfo?"));
+        assert!(requests[0].0.contains("MediaSourceId=remote"));
+        assert!(requests[0].0.contains("StartTimeTicks=12340000"));
+        assert!(requests[0].1.is_none());
+        assert_eq!(plan.stream_url, url);
+        assert_eq!(
+            plan.http_headers,
+            [("User-Agent".into(), "PEeK test".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn strm_get_without_external_source_keeps_profile_based_post() {
+        let (session, server) = mock_info(vec![
+            ("200 OK", json!({"MediaSources": [{"Id": "source", "TranscodingUrl": "/Videos/item/master.m3u8"}]})),
+            ("200 OK", json!({"MediaSources": [{"Id": "source", "Container": "mp4", "SupportsDirectPlay": true}]})),
+        ]).await;
+        let client = EmbyClient::new(SessionExpiryCoordinator::default()).unwrap();
+        let item = parse_test_item(&session, json!({"Container": "strm"}));
+        let plan = client
+            .resolve_playback_plan_for_item(&session, &item, None, 0, &PlaybackSettings::default())
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert!(requests[0].0.starts_with("GET "));
+        assert!(requests[1].0.starts_with("POST "));
+        assert_eq!(plan.method, PlaybackMethod::DirectPlay);
+        assert!(plan.stream_url.contains("/stream.mp4?"));
+    }
+
+    fn parse_test_item(session: &AuthenticatedServer, mut json: Value) -> MediaItem {
+        json["Id"] = json!("item");
+        json["Name"] = json!("Film");
+        json["Type"] = json!("Movie");
+        crate::parse_media_item(session, &json).unwrap()
+    }
+
+    #[test]
+    fn explicitly_selected_file_does_not_inherit_another_sources_strm_hint() {
+        let item = MediaItem {
+            source_path: Some("film.strm".into()),
+            media_sources: vec![peek_domain::MediaSourceInfo {
+                id: "saved-file".into(),
+                path: Some("film.mkv".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(is_strm_source(&item, None));
+        assert!(!is_strm_source(&item, Some("saved-file")));
     }
 
     #[tokio::test]

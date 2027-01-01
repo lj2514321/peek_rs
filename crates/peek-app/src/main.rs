@@ -233,6 +233,7 @@ struct PeekApp {
     /// Eased show/hide progress (`240ms` in / `160ms` out) plus the 3s auto-hide countdown.
     player_hud: HudAnim,
     player_loading_stage: Option<String>,
+    player_buffer_started: Option<Instant>,
     player_error: Option<String>,
     player_last_click: Option<Instant>,
     /// Timestamp under the pointer on the timeline (hover bubble).
@@ -451,6 +452,7 @@ impl PeekApp {
             player_fullscreen: false,
             player_hud: HudAnim::shown(),
             player_loading_stage: None,
+            player_buffer_started: None,
             player_error: None,
             player_last_click: None,
             player_hover_ms: None,
@@ -1427,6 +1429,7 @@ impl PeekApp {
                     self.player_buffered_ms = plan.start_position_ms;
                     self.player_method = Some(plan.method);
                     self.player_loading_stage = Some("正在初始化播放器…".into());
+                    let buffer_started = Instant::now();
                     self.wake_player_hud();
 
                     if self.mpv_session.is_none() {
@@ -1462,6 +1465,7 @@ impl PeekApp {
                         return Task::none();
                     }
                     self.player_loading_stage = Some("正在缓冲画面…".into());
+                    self.player_buffer_started = Some(buffer_started);
                     self.audio_session = ProcessAudioSession::try_bind_current_process();
                     self.last_progress_report = Instant::now();
                     let plan_clone = plan.clone();
@@ -1683,6 +1687,12 @@ impl PeekApp {
                         self.video_frame = snap;
                         if self.video_frame.frame_seq > 0 {
                             self.player_loading_stage = None;
+                            if let Some(started) = self.player_buffer_started.take() {
+                                peek_mpv::append_diagnostic_log(
+                                    &format!("playback_first_frame elapsed_ms={}", started.elapsed().as_millis()),
+                                    &[],
+                                );
+                            }
                         }
                     }
                 }
@@ -1766,6 +1776,7 @@ impl PeekApp {
                 self.player_topbar_suppress_drag = false;
                 self.player_popover = PlayerPopover::None;
                 self.player_loading_stage = None;
+                self.player_buffer_started = None;
                 self.player_error = None;
                 self.player_seek_preview_ms = None;
                 if let Some(smtc) = &self.smtc {
@@ -2786,6 +2797,7 @@ impl PeekApp {
             self.toast = Toast::Error("未找到 libmpv-2.dll，请将其放在可执行文件同目录".into());
             return Task::none();
         }
+        self.player_buffer_started = None;
         if item.is_local() {
             if !matches!(self.page, Page::Player) {
                 self.push_page(Page::Player);
@@ -2859,20 +2871,24 @@ impl PeekApp {
         self.wake_player_hud();
         let client = self.client.clone();
         let settings = self.settings.clone();
-        let item_id = item.id.clone();
         let start_ms = start_ms_override.unwrap_or(item.resume_position_ms);
         return Task::perform(
             async move {
-                let plan = client
-                    .resolve_playback_plan_for_source(
+                let started = Instant::now();
+                let result = client
+                    .resolve_playback_plan_for_item(
                         &sess,
-                        &item_id,
+                        &item,
                         media_source_id.as_deref(),
                         start_ms,
                         &settings,
                     )
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    .await;
+                peek_mpv::append_diagnostic_log(
+                    &format!("playback_info elapsed_ms={} ok={}", started.elapsed().as_millis(), result.is_ok()),
+                    &[],
+                );
+                let plan = result.map_err(|e| e.to_string())?;
                 Ok((item, plan))
             },
             Message::PlaybackPlanReady,

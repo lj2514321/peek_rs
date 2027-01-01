@@ -337,7 +337,7 @@ impl EmbyClient {
                 &[
                     ("UserId", &session.user_id),
                     ("Limit", &limit_s),
-                    ("Fields", "Overview,CommunityRating,PrimaryImageAspectRatio"),
+                    ("Fields", "Overview,CommunityRating,PrimaryImageAspectRatio,Path"),
                 ],
             )
             .await?;
@@ -376,7 +376,7 @@ impl EmbyClient {
             ("IncludeItemTypes", "Movie,Episode,Video"),
             ("MediaTypes", "Video"),
             ("Filters", "IsNotFolder"),
-            ("Fields", "Overview,ProductionYear,RunTimeTicks,UserData,SeriesName"),
+            ("Fields", "Overview,ProductionYear,RunTimeTicks,UserData,SeriesName,Path"),
             ("EnableUserData", "true"),
             ("EnableTotalRecordCount", "false"),
             ("Limit", "30"),
@@ -402,7 +402,7 @@ impl EmbyClient {
             ("ParentId", parent_id),
             ("IncludeItemTypes", "Movie"),
             ("Limit", limit_s.as_str()),
-            ("Fields", "Overview,PrimaryImageAspectRatio,Genres,ProviderIds,MediaSources"),
+            ("Fields", "Overview,PrimaryImageAspectRatio,Genres,ProviderIds,MediaSources,Path"),
         ];
         let body = self.get_json(session, &path, &params).await?;
         let arr = body.as_array().or_else(|| body.get("Items").and_then(Value::as_array));
@@ -431,7 +431,7 @@ impl EmbyClient {
             ("SortOrder", sort_order.into()),
             ("StartIndex", start),
             ("Limit", limit),
-            ("Fields", "Overview,Genres,ProviderIds,MediaSources,DateCreated".into()),
+            ("Fields", "Overview,Genres,ProviderIds,MediaSources,DateCreated,Path".into()),
         ];
         let include = match query.kind_filter {
             MediaLibraryKindFilter::All => "Movie,Series",
@@ -505,7 +505,7 @@ impl EmbyClient {
                 &[
                     ("Limit", limit_s.as_str()),
                     ("MediaTypes", "Video"),
-                    ("Fields", "Overview,Genres,ProviderIds,MediaSources"),
+                    ("Fields", "Overview,Genres,ProviderIds,MediaSources,Path"),
                 ],
             )
             .await?;
@@ -544,7 +544,7 @@ impl EmbyClient {
         let path = format!("Shows/{series_id}/Episodes");
         let mut params = vec![
             ("UserId", session.user_id.as_str()),
-            ("Fields", "Overview,MediaSources"),
+            ("Fields", "Overview,MediaSources,Path"),
         ];
         if let Some(sid) = season_id {
             params.push(("SeasonId", sid));
@@ -698,7 +698,21 @@ impl EmbyClient {
         start_position_ms: u64,
         settings: &PlaybackSettings,
     ) -> Result<PlaybackPlan, MediaLibraryError> {
-        playback::resolve_plan(self, session, item_id, preferred_source_id, start_position_ms, settings).await
+        playback::resolve_plan(self, session, item_id, preferred_source_id, start_position_ms, settings, false).await
+    }
+
+    pub async fn resolve_playback_plan_for_item(
+        &self,
+        session: &AuthenticatedServer,
+        item: &MediaItem,
+        preferred_source_id: Option<&str>,
+        start_position_ms: u64,
+        settings: &PlaybackSettings,
+    ) -> Result<PlaybackPlan, MediaLibraryError> {
+        playback::resolve_plan(
+            self, session, &item.id, preferred_source_id, start_position_ms, settings,
+            playback::is_strm_source(item, preferred_source_id),
+        ).await
     }
 
     pub async fn report_playback(

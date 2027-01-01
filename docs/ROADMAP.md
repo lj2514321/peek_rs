@@ -132,7 +132,7 @@ f:\peek-rs
 
 ### 验证
 
-`cargo test --locked --workspace --no-fail-fast` 本轮通过 101 项，默认跳过 1 项真实 GitHub 下载测试。离线测试覆盖海报迟到和超时、更新取消和回滚、STRM 播放地址解析和请求回退，以及数据目录选择与旧数据库迁移。
+`cargo test --locked --workspace --no-fail-fast` 本轮通过 104 项，默认跳过 1 项真实 GitHub 下载测试。离线测试覆盖海报迟到和超时、更新取消和回滚、STRM 优先 GET 及播放地址回退，以及数据目录选择与旧数据库迁移。
 
 ### 窗口、视觉与播放器
 
