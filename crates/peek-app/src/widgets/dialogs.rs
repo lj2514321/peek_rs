@@ -772,7 +772,13 @@ pub fn update_dialog<'a>(
                 text(format!("正在校验 {} 的 SHA-256 完整性...", rel.tag_name))
                     .size(13.5)
                     .color(p.text_secondary),
-            );
+            ).push(row![
+                Space::new().width(Length::Fill),
+                button(text("取消更新").size(12))
+                    .on_press(Message::UpdateCancelDownload)
+                    .style(pill_button_style(p, false, RADIUS_CAPSULE))
+                    .padding([8, 18]),
+            ]);
         }
         UpdateStatus::Installing(rel) => {
             body = body.push(

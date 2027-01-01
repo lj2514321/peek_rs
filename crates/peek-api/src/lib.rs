@@ -8,7 +8,7 @@ use std::time::Duration;
 use peek_domain::{
     AuthenticatedServer, DiscoveredServer, MediaChapter, MediaItem, MediaItemKind, MediaItemSource,
     MediaLibraryError, MediaLibraryKindFilter, MediaLibraryQuery, MediaLibraryStatusFilter,
-    MediaPage, MediaPerson, MediaSourceInfo, MediaStream, PlaybackMethod, PlaybackPlan,
+    MediaPage, MediaPerson, MediaSourceInfo, MediaStream, PlaybackPlan,
     PlaybackSettings, ServerKind,
 };
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
@@ -16,6 +16,8 @@ use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use url::Url;
+
+mod playback;
 
 pub const CLIENT_NAME: &str = "PEeK";
 pub const DEVICE_NAME: &str = "Windows";
@@ -696,89 +698,7 @@ impl EmbyClient {
         start_position_ms: u64,
         settings: &PlaybackSettings,
     ) -> Result<PlaybackPlan, MediaLibraryError> {
-        let path = format!("Items/{item_id}/PlaybackInfo");
-        let url = append_path(&session.server.api_base_uri, &path)?;
-        let max_bitrate = settings.max_streaming_bitrate.bits_per_second();
-        let mut req_body = json!({
-            "UserId": session.user_id,
-            "MaxStreamingBitrate": max_bitrate,
-            "AutoOpenLiveStream": true,
-        });
-        if let Some(sid) = preferred_source_id.filter(|s| !s.is_empty()) {
-            req_body["MediaSourceId"] = json!(sid);
-        }
-        let resp = self
-            .http
-            .post(url)
-            .headers(authenticated_headers(session)?)
-            .query(&[("UserId", session.user_id.as_str())])
-            .json(&req_body)
-            .send()
-            .await
-            .map_err(|e| MediaLibraryError::Network(e.to_string()))?;
-        self.check_status(resp.status())?;
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| MediaLibraryError::Parse(e.to_string()))?;
-
-        let play_session_id = read_str(&body, "PlaySessionId");
-        let source = body
-            .get("MediaSources")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                preferred_source_id
-                    .filter(|sid| !sid.is_empty())
-                    .and_then(|sid| arr.iter().find(|s| read_str(s, "Id").as_deref() == Some(sid)))
-                    .or_else(|| arr.first())
-            });
-        let source_id = source.and_then(|s| read_str(s, "Id"));
-        let container = source
-            .and_then(|s| read_str(s, "Container"))
-            .and_then(|c| c.split(',').next().map(|s| s.trim().to_string()))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "mkv".into());
-        let supports_direct_play = source
-            .and_then(|s| s.get("SupportsDirectPlay"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let transcoding_url = source.and_then(|s| read_str(s, "TranscodingUrl"));
-
-        let (method, stream_url) = if supports_direct_play || transcoding_url.is_none() {
-            let mut u = append_path(&session.server.api_base_uri, &format!("Videos/{item_id}/stream.{container}"))?;
-            let mut qp = u.query_pairs_mut();
-            qp.append_pair("Static", "true");
-            qp.append_pair("DeviceId", &session.device_id);
-            if let Some(sid) = &source_id {
-                qp.append_pair("MediaSourceId", sid);
-            }
-            if let Some(psid) = &play_session_id {
-                if !psid.is_empty() {
-                    qp.append_pair("PlaySessionId", psid);
-                }
-            }
-            drop(qp);
-            (PlaybackMethod::DirectPlay, u.to_string())
-        } else {
-            let raw = transcoding_url.unwrap();
-            let u = session
-                .server
-                .api_base_uri
-                .join(raw.trim_start_matches('/'))
-                .map_err(|e| MediaLibraryError::Parse(e.to_string()))?;
-            (PlaybackMethod::Transcode, u.to_string())
-        };
-
-        Ok(PlaybackPlan {
-            item_id: item_id.to_string(),
-            media_source_id: source_id,
-            play_session_id,
-            method,
-            stream_url,
-            start_position_ms,
-            hwdec: settings.hardware_decoding_mode,
-            is_remote: true,
-        })
+        playback::resolve_plan(self, session, item_id, preferred_source_id, start_position_ms, settings).await
     }
 
     pub async fn report_playback(

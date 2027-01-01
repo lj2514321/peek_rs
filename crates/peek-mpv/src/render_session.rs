@@ -579,12 +579,8 @@ impl MpvRenderSession {
         self.wake.signal();
     }
 
-    pub fn open_plan(
-        &self,
-        plan: &PlaybackPlan,
-        auth_token: Option<&str>,
-    ) -> Result<(), MpvError> {
-        self.runtime.open_plan(plan, auth_token)
+    pub fn open_plan(&self, plan: &PlaybackPlan) -> Result<(), MpvError> {
+        self.runtime.open_plan(plan)
     }
 
     pub fn stop_and_clear(&self) -> Result<(), MpvError> {

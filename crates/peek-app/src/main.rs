@@ -9,6 +9,8 @@ mod local_library;
 mod messages;
 mod motion;
 mod recommendations;
+#[cfg(test)]
+mod regression_tests;
 mod theme;
 mod toast;
 mod updater;
@@ -279,17 +281,24 @@ struct PeekApp {
 
 impl PeekApp {
     fn boot(start: Instant, smoke: bool, test_player: bool, backend: BackendChoice) -> (Self, Task<Message>) {
-        let data_dir = PeekStorage::default_data_dir()
-            .unwrap_or_else(|| PathBuf::from("."));
+        let data_dir = peek_storage::data_dir()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("Data"));
+        let legacy_dir = peek_storage::app_data_dir().unwrap_or_else(|| data_dir.clone());
+        updater::cleanup_stale_backup();
+        Self::boot_in(start, smoke, test_player, backend, data_dir, &legacy_dir)
+    }
+
+    fn boot_in(
+        start: Instant, smoke: bool, test_player: bool, backend: BackendChoice,
+        data_dir: PathBuf, legacy_dir: &std::path::Path,
+    ) -> (Self, Task<Message>) {
         let db_path = data_dir.join("peek_rs.sqlite");
         let mut storage = PeekStorage::open(&db_path)
             .unwrap_or_else(|_| PeekStorage::open_in_memory().expect("sqlite init"));
 
-        // Remove leftover PEeK.exe.old from a previous portable self-update.
-        updater::cleanup_stale_backup();
-
-        // One-time read-only import of legacy Flutter PEeK JSON files.
-        let import_report = import_legacy_dir(&mut storage, &data_dir).unwrap_or_default();
+        // The old Flutter profile is independent of the active Rust data directory.
+        let import_report = import_legacy_dir(&mut storage, legacy_dir).unwrap_or_default();
         let mut settings = storage.load_playback_settings().unwrap_or_default();
         if !settings.card_width_px.is_finite() {
             settings.card_width_px = CARD_WIDTH_DEFAULT;
@@ -1016,6 +1025,11 @@ impl PeekApp {
                     return self.apply_picks(result);
                 }
             }
+            Message::PicksTimeout(started) => {
+                if self.daily.pending.as_ref().is_some_and(|p| p.started == started) {
+                    self.finish_pending_picks();
+                }
+            }
             Message::HomeLoaded(generation, res) => {
                 if generation != self.home_generation {
                     return Task::none();
@@ -1415,7 +1429,6 @@ impl PeekApp {
                     self.player_loading_stage = Some("正在初始化播放器…".into());
                     self.wake_player_hud();
 
-                    let token = self.session.as_ref().map(|s| s.access_token.as_str());
                     if self.mpv_session.is_none() {
                         match MpvRenderSession::new(None) {
                             Ok(sess) => {
@@ -1439,7 +1452,7 @@ impl PeekApp {
                         Some(sess) => {
                             let _ = sess.set_volume(if self.player_muted { 0.0 } else { self.player_volume });
                             let _ = sess.set_speed(self.player_speed);
-                            sess.open_plan(&plan, token).map_err(|e| e.to_string())
+                            sess.open_plan(&plan).map_err(|e| e.to_string())
                         }
                         None => Err("无法初始化 MpvRenderSession".into()),
                     };
@@ -2103,6 +2116,9 @@ impl PeekApp {
                 if let Some(h) = handle {
                     self.image_handles.insert(key.clone(), h);
                 }
+                if self.daily.pending.as_mut().is_some_and(|p| p.finished(&key)) {
+                    self.finish_pending_picks();
+                }
                 if let Some(rgb) = accent {
                     let matches_hero = self.daily.items
                         .get(self.hero_index)
@@ -2289,6 +2305,8 @@ impl PeekApp {
                     },
                 );
             }
+            Message::UpdateCheckResult { manual: false, .. }
+                if !matches!(self.update_state.status, updater::UpdateStatus::Idle) => {}
             Message::UpdateCheckResult { manual, result } => match result {
                 Ok(Some(rel)) => {
                     let skipped = !manual
@@ -2393,11 +2411,22 @@ impl PeekApp {
             }
             Message::UpdateCancelDownload => {
                 if let Some(handle) = &self.update_download {
-                    handle.cancelled.store(true, Ordering::Relaxed);
+                    handle.cancel();
                 }
             }
             Message::UpdateDownloadFinished(res) => {
-                self.update_download = None;
+                // Cancellation also wins when a verified result was already in the UI queue.
+                let download = self.update_download.take();
+                if download.is_none_or(|handle| handle.is_cancelled()) {
+                    if let Ok((_, path)) = res {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    if let Some(rel) = self.update_state.active_release().cloned() {
+                        self.update_state.status = updater::UpdateStatus::Available(rel);
+                    }
+                    self.toast = Toast::status("已取消更新");
+                    return Task::none();
+                }
                 match res {
                     Ok((rel, verified_path)) => {
                         self.update_state.status = updater::UpdateStatus::Installing(rel.clone());
@@ -2534,31 +2563,74 @@ impl PeekApp {
             Ok(items) => items,
             Err(e) => return self.handle_api_err("每日推荐加载失败", e),
         };
-        let Some(sess) = &self.session else {
+        if self.session.is_none() {
             return Task::none();
-        };
+        }
+        let unchanged = self.daily.items.iter().map(|i| &i.id).eq(items.iter().map(|i| &i.id));
+        let mut tasks = self.queue_images_for(&items, 440);
+        if requested_change && unchanged {
+            self.toast = Toast::status("片库里暂时没有更多推荐");
+        }
+        if !unchanged && !self.daily.items.is_empty() && !items.is_empty() {
+            let pending = recommendations::PendingPicks::new(items, result.day, |k| {
+                self.image_handles.contains_key(k)
+            });
+            let started = pending.started;
+            let ready = pending.ready();
+            self.daily.pending = Some(pending);
+            self.daily.loading = true;
+            if ready {
+                self.finish_pending_picks();
+            } else {
+                tasks.push(Task::perform(
+                    async { tokio::time::sleep(Duration::from_secs(5)).await },
+                    move |_| Message::PicksTimeout(started),
+                ));
+            }
+        } else {
+            self.commit_picks(items, result.day, !unchanged);
+        }
+        Task::batch(tasks)
+    }
+
+    fn finish_pending_picks(&mut self) {
+        let Some(pending) = self.daily.pending.take() else { return };
+        self.daily.loading = false;
+        let front = &pending.items[0];
+        if front.image_uri.is_some() && !self.has_poster(front) {
+            self.toast = Toast::status("新海报暂时无法加载，已保留原推荐");
+            return;
+        }
+        self.commit_picks(pending.items, pending.day, true);
+    }
+
+    fn has_poster(&self, item: &MediaItem) -> bool {
+        item.image_uri.as_ref().is_some_and(|uri| self.image_handles.contains_key(&cache_key_for_url(uri)))
+    }
+
+    fn commit_picks(&mut self, items: Vec<MediaItem>, day: String, changed: bool) {
+        let Some(sess) = &self.session else { return };
         let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
-        if !ids.is_empty() && !result.day.is_empty() {
-            if self.storage.save_daily_picks(&sess.profile_id(), &result.day, &ids).is_err() {
+        if !ids.is_empty() && !day.is_empty() {
+            if self.storage.save_daily_picks(&sess.profile_id(), &day, &ids).is_err() {
                 self.toast = Toast::Error("今日推荐未能保存，重启后可能更换".into());
             }
             self.cache_count = self.storage.cache_count().unwrap_or(self.cache_count);
         }
-        let unchanged = self.daily.items.iter().map(|item| item.id.as_str()).eq(ids);
-        if requested_change && unchanged {
-            self.toast = Toast::status("片库里暂时没有更多推荐");
-        }
-        if !unchanged {
-            if !self.daily.items.is_empty() && !items.is_empty() {
+        if changed {
+            self.motion.hero_turn = None;
+            self.motion.queued_hero_step = 0;
+            if matches!(self.page, Page::Tab(Tab::Home))
+                && self.daily.items.get(self.hero_index).is_some_and(|item| self.has_poster(item))
+                && items.first().is_some_and(|item| self.has_poster(item))
+            {
                 self.begin_hero_turn(1, true);
             }
             self.hero_index = 0;
         }
-        let tasks = self.queue_images_for(&items, 440);
-        self.daily.day = result.day;
+        self.daily.day = day;
         self.daily.items = items;
         self.sync_hero_accent();
-        Task::batch(tasks)
     }
 
     fn begin_hero_turn(&mut self, direction: i8, replacement: bool) {
@@ -2585,8 +2657,11 @@ impl PeekApp {
             self.motion.queued_hero_step = direction;
             return;
         }
-        self.begin_hero_turn(direction, false);
-        self.hero_index = (self.hero_index as isize + direction as isize).rem_euclid(len as isize) as usize;
+        let target = (self.hero_index as isize + direction as isize).rem_euclid(len as isize) as usize;
+        if self.has_poster(&self.daily.items[target]) && self.has_poster(&self.daily.items[self.hero_index]) {
+            self.begin_hero_turn(direction, false);
+        }
+        self.hero_index = target;
         self.sync_hero_accent();
     }
 
@@ -2757,6 +2832,7 @@ impl PeekApp {
                                 PlaybackMethod::LocalFile
                             },
                             stream_url,
+                            http_headers: Vec::new(),
                             start_position_ms: start_pos,
                             hwdec,
                             is_remote: false,
@@ -2860,6 +2936,11 @@ impl PeekApp {
         };
         for item in &self.daily.items {
             add_item(item);
+        }
+        if let Some(pending) = &self.daily.pending {
+            for item in &pending.items {
+                add_item(item);
+            }
         }
         for item in &self.resume_items {
             add_item(item);

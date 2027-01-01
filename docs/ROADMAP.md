@@ -10,13 +10,13 @@
 | :--- | :--- |
 | 目标平台 | 纯 **Windows x64**（专注单一平台，移除跨端妥协） |
 | UI / 渲染栈 | **Rust + `iced 0.14.0`（本地 patch `vendor/iced_wgpu`）+ `wgpu 27.0.1` + WGSL** |
-| GPU 后端策略 | **Vulkan 默认，DX12 自动回退**（结果缓存至 `%LOCALAPPDATA%\PEeK\gpu_backend_cache.txt`，支持 `WGPU_BACKEND=vulkan|dx12` 覆盖） |
+| GPU 后端策略 | **Vulkan 默认，DX12 自动回退**（结果缓存到数据目录下的 `gpu_backend_cache.txt`，支持 `WGPU_BACKEND=vulkan\|dx12` 覆盖） |
 | 真实光学管线 | `vendor/iced_wgpu/src/peek_backdrop.rs` 提供离屏 `scene_tex` / `snap_view` / `frozen_view`，驱动实时 `uBackdrop` 折射与双纹理 2B 液态穹顶转场（**零 CPU 伪造替身**） |
 | 播放器内核 | 随包 `libmpv-2.dll`（`media_kit`，mpv `v0.36.0`，API `2.1`；编译禁用了 `lua`/`vulkan`/`libplacebo`，启用了 `d3d11`/`gl`/`gl-dxinterop`/`egl-angle`/`wasapi`） |
 | 视频合成管线 | **`mpv_render_context` (`vo=libmpv`, `ao=wasapi`, `hwdec=auto-copy`) → `WGL_NV_DX_interop2` 本地 D3D11 纹理 → GPU `CopyResource` → 双缓冲 NT 共享句柄 → `wgpu::Texture`**（`FLIP_Y = 0`），显式 `sw-upload` 回退档位 |
 | v1 功能边界 | `servers`/`auth`、`home`、`library`、`search`、`favorites`、`people`、`details`、`player`（沉浸式）、`settings`、`local_library` & `.strm` |
 | 暂缓 / 裁剪 | `danmaku`、`download`、`dedupe`、`scrobble`、`analytics`、`desktop_multi_window` |
-| 本地存储与凭据 | **SQLite (WAL, `rusqlite` bundled)** + **Windows Credential Manager** + 一次性只读导入旧 `%LOCALAPPDATA%\PEeK\*.json` |
+| 本地存储与凭据 | 默认使用程序旁的 `Data`，目录不可写时使用 `%LOCALAPPDATA%\PEeK`。设置存于 SQLite，令牌存于 Windows 凭据管理器。 |
 | Windows 原生桥接 | `windows = "0.58"`（`SMTC`、`WASAPI` 按进程 PID 音量控制） |
 
 ---
@@ -25,7 +25,8 @@
 
 ```text
 f:\peek-rs
-├── assets/shaders/          # WGSL：liquid_glass, liquid_dock_refract, liquid_dome_transition
+├── assets/icons/            # 窗口、任务栏与安装包图标
+├── assets/shaders/          # 液态玻璃、海报叠放、加载动画等 WGSL 着色器
 ├── vendor/iced_wgpu/        # 极薄本地 patch：离屏 scene_tex 捕获 + 按需开启 VULKAN_EXTERNAL_MEMORY_WIN32
 ├── crates/
 │   ├── peek-domain/         # 领域模型（MediaItem, ServerProfile, PlaybackPlan, PlaybackSettings 等）
@@ -36,11 +37,14 @@ f:\peek-rs
 │   ├── peek-win32/          # 窗体圆角裁剪、原生文件夹选择器、SMTC 与按进程 WASAPI 音量控制
 │   ├── peek-gpu/            # AmbientBackdrop, RealDockRefract, RealDomeTransition, VideoSurface
 │   ├── peek-spike/          # Phase 0 性能/IME 探针 与 M1 零拷贝 GPU 互通基准（--interop-bench）
-│   └── peek-app/            # iced 应用入口、全部页面视图、AnchorCard、widgets/{smooth_scroll,hover_card} 与图片缓存
+│   └── peek-app/            # iced 入口与视图、每日推荐、动效、图片缓存和更新器
 ├── CLAUDE.md                # 工程速查、模块地图与非显然规则
 ├── DESIGN.md                # 设计令牌、液态玻璃光学规格与动效物理规范
 ├── docs/ROADMAP.md          # 架构、实测基线与迭代路线
-├── scripts/package_windows.ps1
+├── .github/workflows/windows-release.yml
+├── scripts/package_windows.ps1        # Windows x64 便携目录
+├── scripts/peek_installer.iss          # Inno Setup 安装包
+├── scripts/apply_portable_update.ps1  # 编译时嵌入，应用退出后替换文件
 └── .agents/                 # 项目级规则与构建验证 Runbook
 ```
 
@@ -89,7 +93,7 @@ f:\peek-rs
 
 ---
 
-## 4. 基线对比（实测）
+## 4. 初版基线对比（历史实测）
 
 | 指标 | 原 Flutter (`f:\embyplayer`) | 新 Rust (`f:\peek-rs`) |
 | :--- | :---: | :---: |
@@ -110,6 +114,28 @@ f:\peek-rs
 
 ## 6. v2 迭代进度
 
+### 首页与媒体库
+
+- [x] 每日推荐按服务器账号和本地日期保存最多 5 项，过滤重复和正在续播的影片。同日重启恢复顺序，跨日重新选取，手动「换一批」优先展示新内容。
+- [x] 首页面板保留 `188 × 282` 主海报，点击两侧露出的海报可前后切换。切换过程中保留旧图，详情从当前主海报的位置展开。
+- [x] 换批时预载主海报和两张相邻海报，当前批次和待展示批次都受内存缓存保护。等待上限为 5 秒。主图就绪后允许侧图迟到，主图下载失败或超时则保留原批次和已保存的顺序。无封面条目使用静态占位图。
+- [x] 卡片网格按可用宽度分配列宽，首选宽度可在 116 至 260 逻辑像素间调整。窄窗口使用紧凑顶栏，应用图标与顶栏品牌标识已更新。
+- [x] 海报、剧集和人物卡片使用 `Glide` 控制悬停和按压，阴影、描边与快捷播放按钮跟随缩放过渡。
+
+### Windows 发布与应用内更新
+
+- [x] [Windows 工作流](../.github/workflows/windows-release.yml) 在主分支构建，推送版本标签或手动指定发布标签时创建 GitHub Release。产物包括 `PEeK-<tag>-windows-x64-portable.zip`、`PEeK-<tag>-windows-x64-setup.exe` 和 `SHA256SUMS.txt`。
+- [x] v0.1.1 起，Release 常规启动隐藏控制台。应用支持自动和手动检查、跳过版本、系统代理和可选下载镜像，按安装类型选择对应文件并校验 SHA-256。
+- [x] 下载和校验期间都可取消。先处理取消请求后，即使校验结果已排队，也会清理临时包并返回可重试状态。
+- [x] 便携更新逐文件备份。复制或启动命令报错时按逆序恢复，保留用户数据。若恢复不完整，保留备份并写入数据目录下的 `logs\apply_update.log`。尚未覆盖断电或更新进程被强制终止时的恢复。
+- [ ] MSIX 打包和分发。当前安装版使用 Inno Setup。
+
+### 验证
+
+`cargo test --locked --workspace --no-fail-fast` 本轮通过 101 项，默认跳过 1 项真实 GitHub 下载测试。离线测试覆盖海报迟到和超时、更新取消和回滚、STRM 播放地址解析和请求回退，以及数据目录选择与旧数据库迁移。
+
+### 窗口、视觉与播放器
+
 - [x] 普通窗口按 DPI 缩放 28 逻辑像素圆角，通过 `SetWindowRgn` 裁剪窗体并绘制 1 像素细描边。最大化、系统贴靠和播放器全屏时使用直角。
 - [x] `AnchorCard` 在打开详情时读取实际海报边界，覆盖图片、标题、评分行和内边距。首页推荐位和各片架独立定位，返回时恢复片架横向滚动位置。
 - [x] 本地媒体库接入 Windows `IFileOpenDialog` 文件夹选择器，自动建议名称，保留手填路径与自定义名称。点击「添加目录」后才保存。
@@ -124,5 +150,4 @@ f:\peek-rs
 - [ ] 播放器对齐原版 · 阶段二（交互反馈）：单击切 HUD / 移动不唤醒 / 光标自动隐藏、快进反馈胶囊、长按与按住键倍速/倒退、悬停时间气泡已含于阶段一、`K/J/L/P/N` 快捷键、下集倒计时卡、跳过片头/片尾胶囊、「正在缓冲」胶囊。
 - [ ] 播放器对齐原版 · 阶段三（核心面板）：倍速弹窗、音轨 / 字幕（延迟·样式·本地加载·拖拽）/ 选集 / 章节 / 画质（播放中切换）玻璃底部面板与右上诊断面板；设置页补「长按倍速」。
 - [ ] 补齐 `Player` 迷你画中画 / 播放中浏览片库模式（如需）。
-- [ ] MSIX 安装包打包与自动更新流程。
 - [x] `git commit` 基线归档与远程同步（`https://github.com/lj2514321/peek_rs.git`）。

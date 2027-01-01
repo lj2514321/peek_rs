@@ -56,8 +56,6 @@ f:\peek-rs\dist\PEeK-rs-x64\PEeK.exe --test-player
 
 - `WGPU_BACKEND=vulkan` / `dx12`：强制覆盖默认 GPU 后端。
 - `PEEK_DEBUG_SCROLL=1`：在 stderr 输出连续弹簧滚动与 `OverscrollTranslate` 调试帧日志（默认静默）。
-- `PEEK_MPV_LOG=1`：按需开启原始 `%LOCALAPPDATA%\PEeK\logs\mpv_runtime.log`（排查后请删除，因 mpv 原生日志会包含请求 URL）。
-- 数据与日志目录：
-  - SQLite：`%LOCALAPPDATA%\PEeK\peek_rs.sqlite`
-  - 后端探测缓存：`%LOCALAPPDATA%\PEeK\gpu_backend_cache.txt`
-  - 脱敏播放诊断日志：`%LOCALAPPDATA%\PEeK\logs\playback_diagnostics.log`
+- 配置、封面缓存和日志默认集中到 `PEeK.exe` 旁的 `Data`。首次启动会复制旧配置数据库，封面缓存按需重建。
+- 程序目录不可写时使用 `%LOCALAPPDATA%\PEeK`。登录凭据由 Windows 凭据管理器保存。
+- 设置 `PEEK_MPV_LOG=1` 可在数据目录生成 `logs\mpv_runtime.log`。该日志含请求 URL，排查后请删除。

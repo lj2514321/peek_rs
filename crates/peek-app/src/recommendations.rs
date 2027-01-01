@@ -3,6 +3,9 @@ use peek_api::EmbyClient;
 use peek_domain::{AuthenticatedServer, MediaItem, MediaItemKind, MediaLibraryError};
 use peek_storage::PeekStorage;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::time::Instant;
+use crate::image_cache::cache_key_for_url;
 
 const LIMIT: usize = 5;
 
@@ -11,6 +14,33 @@ pub struct DailyPicks {
     pub items: Vec<MediaItem>,
     pub day: String,
     pub loading: bool,
+    pub pending: Option<PendingPicks>,
+}
+
+/// Keep the visible batch intact while the front and its two neighbors load.
+pub struct PendingPicks {
+    pub items: Vec<MediaItem>,
+    pub day: String,
+    pub started: Instant,
+    waiting: HashSet<String>,
+}
+
+impl PendingPicks {
+    pub fn new(items: Vec<MediaItem>, day: String, cached: impl Fn(&str) -> bool) -> Self {
+        let waiting = items.iter().take(2).chain(items.last())
+            .filter_map(|item| item.image_uri.as_ref().map(cache_key_for_url))
+            .filter(|key| !cached(key))
+            .collect();
+        Self { items, day, started: Instant::now(), waiting }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
+    pub fn finished(&mut self, key: &str) -> bool {
+        self.waiting.remove(key) && self.ready()
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -99,6 +99,7 @@ pub enum Message {
     CheckDailyPicks,
     ShufflePicks,
     PicksLoaded(u64, crate::recommendations::PicksResult),
+    PicksTimeout(std::time::Instant),
     HeroStep(i8),
     HeroAutoTick,
     HeroHover(bool),

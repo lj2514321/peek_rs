@@ -214,7 +214,7 @@ mod tests {
     /// Reads real `%LOCALAPPDATA%\PEeK` into an IN-MEMORY SQLite DB (read-only, never modifies disk).
     #[test]
     fn dry_run_import_real_peek_legacy_data_into_memory() {
-        let Some(dir) = PeekStorage::default_data_dir() else {
+        let Some(dir) = crate::app_data_dir() else {
             return;
         };
         if !dir.exists() {

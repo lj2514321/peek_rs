@@ -3,8 +3,11 @@
 
 pub mod credentials;
 pub mod importer;
+mod paths;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+pub use paths::{app_data_dir, data_dir};
 
 use peek_domain::{LocalMediaLibrary, PlaybackSettings, ServerProfile};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -34,11 +37,6 @@ pub struct PeekStorage {
 }
 
 impl PeekStorage {
-    /// Returns the default PEeK storage directory (`%LOCALAPPDATA%\PEeK`).
-    pub fn default_data_dir() -> Option<PathBuf> {
-        std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("PEeK"))
-    }
-
     /// Opens (or creates) the SQLite database in WAL mode.
     pub fn open(db_path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = db_path.parent() {

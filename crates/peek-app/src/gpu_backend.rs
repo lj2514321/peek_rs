@@ -1,6 +1,6 @@
 //! Startup GPU backend selector: Vulkan default, DX12 automatic fallback.
 //!
-//! Caches the verified backend choice in `%LOCALAPPDATA%\PEeK\gpu_backend_cache.txt`
+//! Caches the verified backend choice in the app data directory
 //! so subsequent cold boots skip the ~280ms `enumerate_adapters` driver probe.
 
 use std::fs;
@@ -15,7 +15,7 @@ pub struct BackendChoice {
 }
 
 fn cache_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("PEeK").join("gpu_backend_cache.txt"))
+    peek_storage::data_dir().map(|dir| dir.join("gpu_backend_cache.txt"))
 }
 
 pub fn select_gpu_backend() -> BackendChoice {

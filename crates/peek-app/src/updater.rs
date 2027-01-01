@@ -2,7 +2,7 @@
 //! - Semantic version comparison (`vX.Y.Z` / `X.Y.Z`)
 //! - Automatic Windows Registry system proxy detection + optional mirror prefix
 //! - Streaming download with atomic progress & strict `SHA256SUMS.txt` verification
-//! - Automatic Installer (`unins000.exe` -> Inno Setup `/SILENT`) vs Portable (atomic swap script)
+//! - Automatic Installer (`unins000.exe` -> Inno Setup `/SILENT`) vs Portable (journaled file swap)
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -140,7 +140,8 @@ pub struct UpdateDownloadHandle {
     pub downloaded: AtomicU64,
     pub total: AtomicU64,
     pub verifying: AtomicBool,
-    pub cancelled: AtomicBool,
+    cancelled: AtomicBool,
+    cancel_signal: tokio::sync::Notify,
     pub started_at: Instant,
 }
 
@@ -151,8 +152,18 @@ impl UpdateDownloadHandle {
             total: AtomicU64::new(total),
             verifying: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            cancel_signal: tokio::sync::Notify::new(),
             started_at: Instant::now(),
         }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.cancel_signal.notify_one();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
     }
 }
 
@@ -431,12 +442,47 @@ pub async fn download_and_verify(
     handle: Arc<UpdateDownloadHandle>,
 ) -> Result<PathBuf, String> {
     let client = build_http_client(Duration::from_secs(300))?;
-    let temp_dir = update_temp_dir();
-    fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时下载目录失败：{e}"))?;
-    let dest = temp_dir.join(&release.asset_name);
-    let _ = fs::remove_file(&dest);
+    download_into(&client, &release, &mirror_prefix, &handle, &update_temp_dir()).await
+}
 
-    let download_url = apply_mirror_prefix(&release.asset_url, &mirror_prefix);
+async fn download_into(
+    client: &reqwest::Client,
+    release: &ReleaseInfo,
+    mirror_prefix: &str,
+    handle: &UpdateDownloadHandle,
+    temp_dir: &Path,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(temp_dir).map_err(|e| format!("创建临时下载目录失败：{e}"))?;
+    // Each attempt owns its file, including when two PEeK instances coexist.
+    let extension = match release.install_kind {
+        InstallKind::Installer => "exe",
+        InstallKind::Portable => "zip",
+    };
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_nanos();
+    let dest = temp_dir.join(format!("PEeK-{}-{stamp}.{extension}", std::process::id()));
+    let file = File::create_new(&dest).map_err(|e| format!("创建临时文件失败：{e}"))?;
+    let result = tokio::select! {
+        biased;
+        _ = handle.cancel_signal.notified() => Err("已取消下载".to_string()),
+        result = transfer_and_verify(client, release, mirror_prefix, handle, file) => result,
+    };
+    // The transfer future (and its open file) has been dropped before removal.
+    if result.is_err() || handle.is_cancelled() {
+        let _ = fs::remove_file(&dest);
+        return Err(result.err().unwrap_or_else(|| "已取消下载".to_string()));
+    }
+    Ok(dest)
+}
+
+async fn transfer_and_verify(
+    client: &reqwest::Client,
+    release: &ReleaseInfo,
+    mirror_prefix: &str,
+    handle: &UpdateDownloadHandle,
+    mut file: File,
+) -> Result<(), String> {
+    let download_url = apply_mirror_prefix(&release.asset_url, mirror_prefix);
     let mut resp = client
         .get(&download_url)
         .send()
@@ -449,27 +495,18 @@ pub async fn download_and_verify(
     let content_len = resp.content_length().unwrap_or(release.asset_size);
     handle.total.store(content_len, Ordering::Relaxed);
 
-    let mut file = File::create(&dest).map_err(|e| format!("创建临时文件失败：{e}"))?;
     let mut hasher = Sha256::new();
     let mut downloaded = 0u64;
 
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| {
-            let _ = fs::remove_file(&dest);
-            format!("下载流中断：{e}")
-        })?
+        .map_err(|e| format!("下载流中断：{e}"))?
     {
-        if handle.cancelled.load(Ordering::Relaxed) {
-            drop(file);
-            let _ = fs::remove_file(&dest);
+        if handle.is_cancelled() {
             return Err("已取消下载".to_string());
         }
-        file.write_all(&chunk).map_err(|e| {
-            let _ = fs::remove_file(&dest);
-            format!("写入更新包失败：{e}")
-        })?;
+        file.write_all(&chunk).map_err(|e| format!("写入更新包失败：{e}"))?;
         hasher.update(&chunk);
         downloaded += chunk.len() as u64;
         handle.downloaded.store(downloaded, Ordering::Relaxed);
@@ -483,22 +520,12 @@ pub async fn download_and_verify(
     let sums_url = release
         .sha256sums_url
         .as_deref()
-        .ok_or_else(|| {
-            let _ = fs::remove_file(&dest);
-            "发布页缺少 SHA256SUMS.txt 校验文件，已拒绝安装".to_string()
-        })?;
-    let sums_text = fetch_sha256sums_text(&client, sums_url, &mirror_prefix)
-        .await
-        .map_err(|e| {
-            let _ = fs::remove_file(&dest);
-            e
-        })?;
+        .ok_or_else(|| "发布页缺少 SHA256SUMS.txt 校验文件，已拒绝安装".to_string())?;
+    let sums_text = fetch_sha256sums_text(client, sums_url, mirror_prefix).await?;
     let expected_hex = parse_sha256sums(&sums_text, &release.asset_name).ok_or_else(|| {
-        let _ = fs::remove_file(&dest);
         format!("SHA256SUMS.txt 中未找到 {} 的校验值，已拒绝安装", release.asset_name)
     })?;
     if actual_hex != expected_hex {
-        let _ = fs::remove_file(&dest);
         return Err(format!(
             "SHA-256 校验失败（已删除临时文件）：期望 {}，实际 {}",
             &expected_hex[..12],
@@ -506,7 +533,7 @@ pub async fn download_and_verify(
         ));
     }
 
-    Ok(dest)
+    Ok(())
 }
 
 async fn fetch_sha256sums_text(
@@ -540,68 +567,7 @@ async fn fetch_sha256sums_text(
 }
 
 fn portable_swap_script_body() -> &'static str {
-    r#"param(
-    [Parameter(Mandatory=$true)][int]$WaitPid,
-    [Parameter(Mandatory=$true)][string]$StageDir,
-    [Parameter(Mandatory=$true)][string]$TargetDir,
-    [Parameter(Mandatory=$true)][string]$ZipPath,
-    [switch]$SkipLaunch
-)
-$ErrorActionPreference = 'Stop'
-$logPath = Join-Path $env:TEMP 'PEeK-update\apply_update.log'
-function Log([string]$m) {
-    Add-Content -Path $logPath -Value ("{0} {1}" -f (Get-Date -Format 's'), $m) -ErrorAction SilentlyContinue
-}
-try {
-    Log "Waiting for PID $WaitPid to exit..."
-    for ($i = 0; $i -lt 120; $i++) {
-        $p = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
-        if (-not $p) { break }
-        Start-Sleep -Milliseconds 250
-    }
-    Start-Sleep -Milliseconds 300
-
-    $exePath = Join-Path $TargetDir 'PEeK.exe'
-    $bakPath = Join-Path $TargetDir 'PEeK.exe.old'
-    if (Test-Path $bakPath) { Remove-Item $bakPath -Force -ErrorAction SilentlyContinue }
-
-    $renamed = $false
-    if (Test-Path $exePath) {
-        for ($r = 0; $r -lt 20; $r++) {
-            try {
-                Move-Item -Path $exePath -Destination $bakPath -Force
-                $renamed = $true
-                break
-            } catch {
-                Start-Sleep -Milliseconds 250
-            }
-        }
-        if (-not $renamed) { throw "Failed to move existing PEeK.exe to backup" }
-    }
-
-    try {
-        Get-ChildItem -Path $StageDir -Force | ForEach-Object {
-            Copy-Item -Path $_.FullName -Destination $TargetDir -Recurse -Force
-        }
-    } catch {
-        Log "Copy failed, rolling back: $($_.Exception.Message)"
-        if ($renamed -and (Test-Path $bakPath)) {
-            Move-Item -Path $bakPath -Destination $exePath -Force -ErrorAction SilentlyContinue
-        }
-        throw
-    }
-
-    Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue
-    Log "Update applied cleanly."
-    if (-not $SkipLaunch -and (Test-Path $exePath)) {
-        Start-Process -FilePath $exePath -WorkingDirectory $TargetDir
-    }
-} catch {
-    Log "ERROR: $($_.Exception.Message)"
-    exit 1
-}
-"#
+    include_str!("../../../scripts/apply_portable_update.ps1")
 }
 
 pub fn launch_update_and_prepare_exit(
@@ -681,6 +647,12 @@ pub fn launch_update_and_prepare_exit(
                 .arg(target_dir)
                 .arg("-ZipPath")
                 .arg(verified_path);
+            if let Some(dir) = peek_storage::data_dir() {
+                let logs = dir.join("logs");
+                if fs::create_dir_all(&logs).is_ok() {
+                    ps_cmd.arg("-LogPath").arg(logs.join("apply_update.log"));
+                }
+            }
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -726,6 +698,54 @@ pub fn format_bytes_mb(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::regression_tests::{release, TestDir};
+
+    async fn cancel_stalled_response(verifying: bool) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = TestDir::new(if verifying { "verify" } else { "download" });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rel = release(&format!("http://{}", listener.local_addr().unwrap()));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let handle = UpdateDownloadHandle::new(3);
+        let transfer = download_into(&client, &rel, "", &handle, &dir.0);
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            assert!(stream.read(&mut buf).await.unwrap() > 0);
+            let len = if verifying { 3 } else { 8 };
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\nabc");
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            if verifying {
+                stream.shutdown().await.unwrap();
+                (stream, _) = listener.accept().await.unwrap();
+                assert!(stream.read(&mut buf).await.unwrap() > 0);
+            }
+            while handle.downloaded.load(Ordering::Relaxed) < 3 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(handle.verifying.load(Ordering::Relaxed), verifying);
+            handle.cancel();
+            // Keep the socket open until the client stops without another byte.
+            stream
+        };
+        let (result, _socket) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(transfer, server)
+        }).await.expect("cancellation must wake a stalled transfer");
+        assert_eq!(result.unwrap_err(), "已取消下载");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn cancels_stalled_package_download() {
+        cancel_stalled_response(false).await;
+    }
+
+    #[tokio::test]
+    async fn cancels_stalled_checksum_request() {
+        cancel_stalled_response(true).await;
+    }
 
     #[test]
     fn semver_comparison_handles_v_prefix_and_multidigit() {
@@ -813,18 +833,45 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn portable_swap_script_replaces_exe_and_creates_backup_in_temp_dir() {
-        let root = std::env::temp_dir().join(format!("peek_swap_test_{}", std::process::id()));
+        run_portable_swap(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_failure_restores_all_old_files_and_removes_only_new_entries() {
+        run_portable_swap(true);
+    }
+
+    #[cfg(windows)]
+    fn run_portable_swap(fail: bool) {
+        let dir = TestDir::new(&format!("swap 测试 [{fail}]"));
+        let root = &dir.0;
         let stage = root.join("stage");
         let target = root.join("target");
         let zip_path = root.join("dummy.zip");
         let script = root.join("swap.ps1");
-        let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&stage).unwrap();
         fs::create_dir_all(&target).unwrap();
 
         fs::write(target.join("PEeK.exe"), b"OLD_BINARY").unwrap();
         fs::write(stage.join("PEeK.exe"), b"NEW_BINARY").unwrap();
         fs::write(stage.join("README.txt"), b"NEW_README").unwrap();
+        fs::write(target.join("libmpv-2.dll"), b"OLD_DLL").unwrap();
+        fs::write(stage.join("libmpv-2.dll"), b"NEW_DLL").unwrap();
+        for dir in [&target, &stage] {
+            fs::create_dir(dir.join("assets")).unwrap();
+        }
+        fs::write(target.join("assets/icon"), b"OLD_ICON").unwrap();
+        fs::write(stage.join("assets/icon"), b"NEW_ICON").unwrap();
+        fs::create_dir_all(stage.join("assets/new")).unwrap();
+        fs::write(stage.join("assets/new/font"), b"FONT").unwrap();
+        fs::create_dir(target.join("Data")).unwrap();
+        fs::write(target.join("Data/settings"), b"USER").unwrap();
+        if fail {
+            // Sorts last, after replacing the binary, DLL and nested artwork.
+            fs::create_dir(target.join("zzz")).unwrap();
+            fs::write(stage.join("zzz"), b"CONFLICT").unwrap();
+        }
         fs::write(&zip_path, b"ZIP_BYTES").unwrap();
         fs::write(&script, portable_swap_script_body()).unwrap();
 
@@ -848,13 +895,30 @@ mod tests {
             .arg("-SkipLaunch")
             .status()
             .expect("run swap script");
+        assert_eq!(fs::read(target.join("Data/settings")).unwrap(), b"USER");
+        assert!(!fs::read_dir(&target).unwrap().flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".peek-rollback-")));
+        if fail {
+            assert!(!status.success());
+            let log = String::from_utf8_lossy(&fs::read(root.join("apply_update.log")).unwrap()).into_owned();
+            assert!(log.contains("Directory in place of file") && log.contains("Rollback complete."));
+            assert_eq!(fs::read(target.join("PEeK.exe")).unwrap(), b"OLD_BINARY");
+            assert_eq!(fs::read(target.join("libmpv-2.dll")).unwrap(), b"OLD_DLL");
+            assert_eq!(fs::read(target.join("assets/icon")).unwrap(), b"OLD_ICON");
+            assert!(target.join("zzz").is_dir());
+            assert!(!target.join("assets/new").exists());
+            assert!(!target.join("README.txt").exists());
+            assert!(zip_path.exists());
+            return;
+        }
         assert!(status.success(), "swap script failed: {status}");
+        assert_eq!(fs::read(target.join("libmpv-2.dll")).unwrap(), b"NEW_DLL");
+        assert_eq!(fs::read(target.join("assets/new/font")).unwrap(), b"FONT");
         assert_eq!(fs::read(target.join("PEeK.exe")).unwrap(), b"NEW_BINARY");
         assert_eq!(fs::read(target.join("PEeK.exe.old")).unwrap(), b"OLD_BINARY");
         assert_eq!(fs::read(target.join("README.txt")).unwrap(), b"NEW_README");
         assert!(!stage.exists());
         assert!(!zip_path.exists());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

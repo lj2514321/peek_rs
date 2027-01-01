@@ -154,8 +154,32 @@ type FnGetPropStr = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_c
 type FnFree = unsafe extern "C" fn(*mut c_void);
 type FnCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
 
+const MPV_FORMAT_STRING: c_int = 1;
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_DOUBLE: c_int = 5;
+const MPV_FORMAT_NODE: c_int = 6;
+const MPV_FORMAT_NODE_ARRAY: c_int = 7;
+
+#[repr(C)]
+union MpvNodeValue {
+    string: *const c_char,
+    list: *const MpvNodeList,
+    // mpv_node includes 64-bit scalar formats in the same union.
+    int64: i64,
+}
+
+#[repr(C)]
+struct MpvNode {
+    value: MpvNodeValue,
+    format: c_int,
+}
+
+#[repr(C)]
+struct MpvNodeList {
+    num: c_int,
+    values: *const MpvNode,
+    keys: *const *const c_char,
+}
 
 /// Redacts tokens, credentials, and query URLs before writing diagnostic logs.
 pub fn redact_sensitive(input: &str, known_secrets: &[&str]) -> String {
@@ -189,10 +213,10 @@ pub fn redact_sensitive(input: &str, known_secrets: &[&str]) -> String {
 }
 
 pub fn append_diagnostic_log(line: &str, known_secrets: &[&str]) {
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+    let Some(data_dir) = peek_storage::data_dir() else {
         return;
     };
-    let dir = PathBuf::from(base).join("PEeK").join("logs");
+    let dir = data_dir.join("logs");
     let _ = fs::create_dir_all(&dir);
     let log_path = dir.join("playback_diagnostics.log");
     if let Ok(meta) = fs::metadata(&log_path) {
@@ -320,15 +344,7 @@ impl MpvRuntime {
                 // and `-Degl-angle=enabled` + `d3d11`! `vo=gpu-next` does NOT exist in it.
                 // Raw `log-file` echoes loadfile URLs (including api_key). Keep it OFF by default;
                 // enable only when user explicitly sets PEEK_MPV_LOG=1 for local triage.
-                if std::env::var("PEEK_MPV_LOG").as_deref() == Ok("1") {
-                    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-                        let log_dir = PathBuf::from(base).join("PEeK").join("logs");
-                        let _ = fs::create_dir_all(&log_dir);
-                        let log_file = log_dir.join("mpv_runtime.log");
-                        let _ = runtime.set_option("log-file", &log_file.display().to_string());
-                        let _ = runtime.set_option("msg-level", "cplayer=info,vo=v,ffmpeg=warn");
-                    }
-                }
+                runtime.configure_debug_log();
                 runtime.set_option("vo", "gpu")?;
                 let _ = runtime.set_option("gpu-api", "d3d11");
                 let _ = runtime.set_option("gpu-context", "d3d11");
@@ -418,15 +434,7 @@ impl MpvRuntime {
                     eprintln!("[peek-mpv] optional option {k}={v} ignored: {e}");
                 }
             }
-            if std::env::var("PEEK_MPV_LOG").as_deref() == Ok("1") {
-                if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-                    let log_dir = PathBuf::from(base).join("PEeK").join("logs");
-                    let _ = fs::create_dir_all(&log_dir);
-                    let log_file = log_dir.join("mpv_runtime.log");
-                    let _ = runtime.set_option("log-file", &log_file.display().to_string());
-                    let _ = runtime.set_option("msg-level", "cplayer=info,vo=v,ffmpeg=warn");
-                }
-            }
+            runtime.configure_debug_log();
             runtime.set_option("vo", "libmpv")?;
             let _ = runtime.set_option("ao", "wasapi");
             let _ = runtime.set_option("hwdec", "auto-copy");
@@ -445,6 +453,19 @@ impl MpvRuntime {
 
     pub(crate) fn raw_lib(&self) -> &Library {
         &self.lib
+    }
+
+    fn configure_debug_log(&self) {
+        if std::env::var("PEEK_MPV_LOG").as_deref() != Ok("1") {
+            return;
+        }
+        if let Some(dir) = peek_storage::data_dir() {
+            let log_dir = dir.join("logs");
+            let _ = fs::create_dir_all(&log_dir);
+            let log_file = log_dir.join("mpv_runtime.log");
+            let _ = self.set_option("log-file", &log_file.display().to_string());
+            let _ = self.set_option("msg-level", "cplayer=info,vo=v,ffmpeg=warn");
+        }
     }
 
     pub fn set_option(&self, key: &str, value: &str) -> Result<(), MpvError> {
@@ -510,31 +531,48 @@ impl MpvRuntime {
         self.set_property_str("hwdec", val)
     }
 
-    pub fn open_plan(
-        &self,
-        plan: &PlaybackPlan,
-        auth_token: Option<&str>,
-    ) -> Result<(), MpvError> {
+    fn set_http_headers(&self, headers: &[(String, String)]) -> Result<(), MpvError> {
+        // A node array keeps comma-bearing values (e.g. Accept) in one header
+        // and replaces the previous file's headers even when the list is empty.
+        let strings: Vec<CString> = headers.iter()
+            .map(|(name, value)| CString::new(format!("{name}: {value}")))
+            .collect::<Result<_, _>>()
+            .map_err(|_| MpvError::Load("invalid HTTP header".into()))?;
+        let values: Vec<_> = strings.iter().map(|value| MpvNode {
+            value: MpvNodeValue { string: value.as_ptr() },
+            format: MPV_FORMAT_STRING,
+        }).collect();
+        let list = MpvNodeList {
+            num: values.len() as c_int,
+            values: values.as_ptr(),
+            keys: std::ptr::null(),
+        };
+        let node = MpvNode {
+            value: MpvNodeValue { list: &list },
+            format: MPV_FORMAT_NODE_ARRAY,
+        };
+        // mpv_set_property copies the node synchronously.
+        let code = unsafe {
+            (self.fn_set_prop)(
+                self.ctx,
+                c"http-header-fields".as_ptr(),
+                MPV_FORMAT_NODE,
+                (&node as *const MpvNode).cast(),
+            )
+        };
+        if code < 0 { Err(MpvError::Api(code)) } else { Ok(()) }
+    }
+
+    pub fn open_plan(&self, plan: &PlaybackPlan) -> Result<(), MpvError> {
         self.set_hwdec(plan.hwdec)?;
-        let mut load_url = plan.stream_url.clone();
-        if let Some(tok) = auth_token {
-            if !tok.is_empty() && plan.is_remote {
-                self.set_property_str("http-header-fields", &format!("X-Emby-Token: {tok}"))?;
-                // Match Flutter PEeK: also pass api_key for Jellyfin/Emby redirects & HLS segments
-                // (never logged; stripped by `redact_sensitive`).
-                if !load_url.contains("api_key=") && !load_url.contains("X-Emby-Token=") {
-                    let sep = if load_url.contains('?') { '&' } else { '?' };
-                    load_url.push_str(&format!("{sep}api_key={tok}"));
-                }
-            }
-        }
+        self.set_http_headers(&plan.http_headers)?;
         if plan.start_position_ms > 0 {
             let sec = plan.start_position_ms as f64 / 1000.0;
             self.set_property_str("start", &format!("{sec:.2}"))?;
         } else {
             let _ = self.set_property_str("start", "none");
         }
-        self.command(&["loadfile", &load_url, "replace"])?;
+        self.command(&["loadfile", &plan.stream_url, "replace"])?;
         self.set_paused(false)?;
 
         let cur_vo = self.get_property_str("current-vo").unwrap_or_default();
@@ -548,7 +586,7 @@ impl MpvRuntime {
                 cur_vo,
                 self.get_property_str("hwdec-current").unwrap_or_default()
             ),
-            &[auth_token.unwrap_or("")],
+            &[],
         );
         Ok(())
     }
@@ -760,5 +798,14 @@ mod tests {
         assert!((spd - 1.5).abs() < 0.01);
         let diag = mpv.read_safe_diagnostics();
         assert_eq!(diag.width, 0);
+        mpv.set_http_headers(&[
+            ("Referer".into(), "https://media.example.test/".into()),
+            ("Accept".into(), "video/mp4, video/webm".into()),
+        ]).unwrap();
+        let headers = mpv.get_property_str("http-header-fields").unwrap();
+        assert!(headers.contains("Referer: https://media.example.test/"));
+        assert!(headers.contains("video/webm"));
+        mpv.set_http_headers(&[]).unwrap();
+        assert!(mpv.get_property_str("http-header-fields").unwrap_or_default().is_empty());
     }
 }

@@ -69,8 +69,9 @@ PEeK (Rust + iced_wgpu) - Windows x64 Portable Build
 Defaults:
 - GPU Backend: Vulkan (automatic fallback to DX12 if Vulkan is unavailable)
 - Override backend: set WGPU_BACKEND=dx12 or WGPU_BACKEND=vulkan before launching
-- Data directory: %LOCALAPPDATA%\PEeK\peek_rs.sqlite (tokens stored in Windows Credential Manager)
-- Diagnostics log: %LOCALAPPDATA%\PEeK\logs\playback_diagnostics.log (redacted, 1 MiB rotation)
+- App data: Data\ beside PEeK.exe (settings, image cache, logs)
+- Read-only fallback: %LOCALAPPDATA%\PEeK
+- Tokens: Windows Credential Manager
 - Smoke check: .\PEeK.exe --smoke
 "@ | Set-Content -Encoding UTF8 (Join-Path $OutDir "README.txt")
 

@@ -569,16 +569,29 @@ pub enum PlaybackMethod {
     LocalStrm,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackPlan {
     pub item_id: String,
     pub media_source_id: Option<String>,
     pub play_session_id: Option<String>,
     pub method: PlaybackMethod,
     pub stream_url: String,
+    pub http_headers: Vec<(String, String)>,
     pub start_position_ms: u64,
     pub hwdec: HardwareDecodingMode,
     pub is_remote: bool,
+}
+
+impl std::fmt::Debug for PlaybackPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A signed stream URL and its request headers can contain credentials.
+        f.debug_struct("PlaybackPlan")
+            .field("method", &self.method)
+            .field("start_position_ms", &self.start_position_ms)
+            .field("hwdec", &self.hwdec)
+            .field("is_remote", &self.is_remote)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Error)]
