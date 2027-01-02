@@ -102,6 +102,34 @@ pub struct HomeFeed {
     pub picks: crate::recommendations::PicksResult,
 }
 
+#[derive(Clone)]
+pub struct ReadyMpvSession(
+    std::sync::Arc<std::sync::Mutex<Option<peek_mpv::MpvRenderSession>>>,
+);
+
+impl ReadyMpvSession {
+    pub fn new(session: peek_mpv::MpvRenderSession) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Some(session))))
+    }
+
+    pub fn take(&self) -> Option<peek_mpv::MpvRenderSession> {
+        self.0.lock().ok().and_then(|mut slot| slot.take())
+    }
+}
+
+impl std::fmt::Debug for ReadyMpvSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let present = self
+            .0
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        f.debug_struct("ReadyMpvSession")
+            .field("present", &present)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     // Window chrome
@@ -222,7 +250,14 @@ pub enum Message {
     TriggerPlayPlaceholder(MediaItem),
     PlaybackPlanReady {
         request_id: u64,
-        result: Result<(MediaItem, peek_domain::PlaybackPlan), String>,
+        result: Result<(MediaItem, peek_domain::PlaybackPlan, &'static str), String>,
+        resolve_ms: u64,
+    },
+    MpvSessionReady {
+        request_id: u64,
+        result: Result<ReadyMpvSession, String>,
+        init_ms: u64,
+        initial_size: Option<(u32, u32)>,
     },
     PlayerRetry,
     PlayerTogglePause,

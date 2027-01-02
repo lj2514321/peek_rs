@@ -140,6 +140,8 @@ v0.1.6 使用 `cargo test --locked --offline --workspace --no-fail-fast -- --inc
 
 v0.1.7 补齐搜索框果冻回弹、搜索面板扭曲展开、关闭前隐藏原生窗口、卡片首次可见错峰入场、媒体库快照与浏览状态恢复，以及 13% / 2% / 70px 的原生纵向曲面透视。工作区测试 162 项通过、2 项忽略，Vulkan / DX12 与深浅主题的宽窄窗口非播放验证通过，详见 [版本说明](releases/v0.1.7.md)。
 
+v0.1.8 实施播放器加载耗时优化（P0/P1/P2）：保留 `MediaSourceInfo` 直放字段并补全列表接口 `MediaSources,Path`；原画直放 STRM 优先走 `cached_http_direct` / `detail_http_direct` 绕过慢速 `PlaybackInfo`，并消除超时后的 `GET+POST` 50s 双重级联；`MpvRenderSession::new_with_size` 移入 `spawn_blocking` 并行初始化并按已知分辨率建面；清理无效 `osc=no`、补充经验证的 `libmpv` 缓存与重连选项及三段耗时诊断日志。工作区测试 169 项通过、2 项忽略，Vulkan / DX12 零拷贝基准与 Release 冒烟通过，详见 [版本说明](releases/v0.1.8.md)。
+
 ### 窗口、视觉与播放器
 
 - [x] 退出播放器时释放 libmpv 会话、渲染线程与音频会话引用，立即清空应用持有的视频快照和播放状态。再次打开或切换媒体使用新的会话，关闭或替换前发起的取流结果无法重新打开播放器。视频表面使用跨会话唯一的 generation，软件上传缓存同时检查 generation 与帧号，清屏帧不再被视为首个视频帧。

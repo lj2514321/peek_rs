@@ -322,11 +322,13 @@ fn closed_player_ignores_late_playback_plans_and_errors() {
     let _ = app.update(Message::PlayerStop);
     let _ = app.update(Message::PlaybackPlanReady {
         request_id,
-        result: Ok((item("old"), unused_playback_plan())),
+        result: Ok((item("old"), unused_playback_plan(), "local")),
+        resolve_ms: 0,
     });
     let _ = app.update(Message::PlaybackPlanReady {
         request_id,
         result: Err("late error".into()),
+        resolve_ms: 0,
     });
     // Accepting either result would reopen the player or create a render session.
     assert!(!matches!(app.page, Page::Player));
@@ -349,11 +351,13 @@ fn replacement_player_ignores_previous_requests_including_the_same_item() {
     assert_ne!(request_id, old_request);
     let _ = app.update(Message::PlaybackPlanReady {
         request_id: old_request,
-        result: Ok((item("old"), unused_playback_plan())),
+        result: Ok((item("old"), unused_playback_plan(), "local")),
+        resolve_ms: 0,
     });
     let _ = app.update(Message::PlaybackPlanReady {
         request_id: old_request,
         result: Err("old error".into()),
+        resolve_ms: 0,
     });
     assert!(app.mpv_session.is_none() && app.active_plan.is_none());
     assert_eq!(app.active_item.as_ref().unwrap().id, "same");
@@ -361,6 +365,7 @@ fn replacement_player_ignores_previous_requests_including_the_same_item() {
     let _ = app.update(Message::PlaybackPlanReady {
         request_id,
         result: Err("current error".into()),
+        resolve_ms: 0,
     });
     assert!(
         app.player_error
@@ -417,6 +422,102 @@ fn render_session_inits_gpu_interop_and_draws_test_pattern_then_player_stop_rele
         let _ = app.update(Message::PlayerFrameTick);
         assert_eq!(app.video_frame.frame_seq, 0);
     }
+}
+
+#[test]
+fn parallel_mpv_init_handles_arrival_orders_errors_and_stale_sessions() {
+    let dir = TestDir::new("parallel_mpv_init");
+    let mut app = app(&dir);
+    app.mpv_available = true;
+
+    // 3. MpvSessionReady error is surfaced cleanly and blocks late PlaybackPlanReady.
+    // Runs unconditionally without requiring libmpv-2.dll (headless CI safe).
+    let _ = app.start_playback_task(item("c"), None, None);
+    let req3 = app.player_request_id;
+    let _ = app.update(Message::MpvSessionReady {
+        request_id: req3,
+        result: Err("boom".into()),
+        init_ms: 10,
+        initial_size: None,
+    });
+    assert!(app.player_error.as_deref().unwrap().contains("boom"));
+    assert!(app.player_loading_stage.is_none());
+    let _ = app.update(Message::PlaybackPlanReady {
+        request_id: req3,
+        result: Ok((item("c"), unused_playback_plan(), "cached_http_direct")),
+        resolve_ms: 1,
+    });
+    assert!(app.active_plan.is_none());
+    assert!(app.player_error.as_deref().unwrap().contains("boom"));
+    let _ = app.update(Message::PlayerStop);
+
+    if peek_mpv::locate_libmpv().is_none() {
+        return;
+    }
+
+    // 1. PlaybackPlanReady arrives before MpvSessionReady -> buffered in pending_playback.
+    let _ = app.start_playback_task(item("a"), None, None);
+    let req1 = app.player_request_id;
+    let _ = app.update(Message::PlaybackPlanReady {
+        request_id: req1,
+        result: Ok((item("a"), unused_playback_plan(), "cached_http_direct")),
+        resolve_ms: 2,
+    });
+    assert!(app.pending_playback.is_some());
+    assert!(app.active_plan.is_none());
+    assert_eq!(app.player_loading_stage.as_deref(), Some("正在初始化播放器…"));
+
+    let sess1 = MpvRenderSession::new_with_size(None, Some((640, 360))).expect("offline session");
+    let _ = app.update(Message::MpvSessionReady {
+        request_id: req1,
+        result: Ok(crate::messages::ReadyMpvSession::new(sess1)),
+        init_ms: 100,
+        initial_size: Some((640, 360)),
+    });
+    assert!(app.pending_playback.is_none());
+    assert!(app.mpv_session.is_some());
+    assert!(app.active_plan.is_some());
+    assert_eq!((app.video_frame.width, app.video_frame.height), (640, 360));
+    assert_eq!(app.player_loading_stage.as_deref(), Some("正在缓冲画面…"));
+    let _ = app.update(Message::PlayerStop);
+    assert!(app.mpv_session.is_none());
+
+    // 2. MpvSessionReady arrives before PlaybackPlanReady -> attached immediately, opens on plan.
+    let _ = app.start_playback_task(item("b"), None, None);
+    let req2 = app.player_request_id;
+    let sess2 = MpvRenderSession::new_with_size(None, Some((640, 360))).expect("offline session");
+    let _ = app.update(Message::MpvSessionReady {
+        request_id: req2,
+        result: Ok(crate::messages::ReadyMpvSession::new(sess2)),
+        init_ms: 80,
+        initial_size: Some((640, 360)),
+    });
+    assert!(app.mpv_session.is_some());
+    assert!(app.active_plan.is_none());
+    let _ = app.update(Message::PlaybackPlanReady {
+        request_id: req2,
+        result: Ok((item("b"), unused_playback_plan(), "detail_http_direct")),
+        resolve_ms: 25,
+    });
+    assert!(app.pending_playback.is_none());
+    assert!(app.active_plan.is_some());
+    let _ = app.update(Message::PlayerStop);
+
+    // 4. Stale MpvSessionReady after PlayerStop is ignored and does not reattach.
+    let _ = app.start_playback_task(item("d"), None, None);
+    let req4 = app.player_request_id;
+    let _ = app.update(Message::PlayerStop);
+    let stale_sess = MpvRenderSession::new_with_size(None, Some((320, 180))).expect("stale session");
+    let stale_slot = crate::messages::ReadyMpvSession::new(stale_sess);
+    let _ = app.update(Message::MpvSessionReady {
+        request_id: req4,
+        result: Ok(stale_slot.clone()),
+        init_ms: 50,
+        initial_size: Some((320, 180)),
+    });
+    assert!(app.mpv_session.is_none());
+    assert!(!matches!(app.page, Page::Player));
+    assert!(stale_slot.take().is_none(), "stale session must be taken for cleanup");
 }
 
 #[test]

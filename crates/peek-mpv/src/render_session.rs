@@ -538,6 +538,17 @@ pub struct MpvRenderSession {
 
 impl MpvRenderSession {
     pub fn new(dll_path: Option<&Path>) -> Result<Self, MpvError> {
+        Self::new_with_size(dll_path, None)
+    }
+
+    pub fn new_with_size(
+        dll_path: Option<&Path>,
+        initial_size: Option<(u32, u32)>,
+    ) -> Result<Self, MpvError> {
+        let init_size = match initial_size {
+            Some((w, h)) if w >= 16 && h >= 16 => (w.clamp(16, MAX_DIM), h.clamp(16, MAX_DIM)),
+            _ => (DEFAULT_W, DEFAULT_H),
+        };
         let runtime = Arc::new(MpvRuntime::new_for_render_api(dll_path)?);
         let mailbox = FrameMailbox::default();
         let wake = Arc::new(WakeState::new());
@@ -549,7 +560,7 @@ impl MpvRenderSession {
 
         let thread = thread::Builder::new()
             .name("peek-mpv-render".into())
-            .spawn(move || render_thread_main(rt_clone, mb_clone, wake_clone, init_tx))
+            .spawn(move || render_thread_main(rt_clone, mb_clone, wake_clone, init_size, init_tx))
             .map_err(|e| MpvError::Load(format!("spawn render thread: {e}")))?;
 
         let (mode, fallback_reason) = init_rx
@@ -665,6 +676,7 @@ fn render_thread_main(
     runtime: Arc<MpvRuntime>,
     mailbox: FrameMailbox,
     wake: Arc<WakeState>,
+    init_size: (u32, u32),
     init_tx: std::sync::mpsc::Sender<Result<(TransportMode, Option<String>), String>>,
 ) {
     let lib = runtime.raw_lib();
@@ -699,7 +711,7 @@ fn render_thread_main(
     };
 
     // Attempt primary zero-copy GPU interop path first.
-    let gpu_attempt = try_init_gpu_interop(runtime.raw_ctx(), rc_create);
+    let gpu_attempt = try_init_gpu_interop(runtime.raw_ctx(), rc_create, init_size);
     match gpu_attempt {
         Ok((gl_ctx, d3d_dev, d3d_ctx, gl_dev, procs, surface, rctx)) => {
             unsafe {
@@ -887,7 +899,7 @@ fn render_thread_main(
         Err(reason) => {
             // Explicit, observable software fallback (NEVER silent!).
             eprintln!("[peek-mpv] GPU interop unavailable ({reason}), falling back to sw-upload");
-            run_sw_fallback(runtime, mailbox, wake, rc_create, rc_free, rc_render, rc_update, rc_set_cb, reason, init_tx);
+            run_sw_fallback(runtime, mailbox, wake, rc_create, rc_free, rc_render, rc_update, rc_set_cb, init_size, reason, init_tx);
         }
     }
 }
@@ -946,6 +958,7 @@ fn draw_smpte_bars_gl(gl_dev: HANDLE, procs: &GlProcs, surf: &GpuSurfacePair) {
 fn try_init_gpu_interop(
     mpv_ctx: *mut c_void,
     rc_create: FnMpvRenderCreate,
+    init_size: (u32, u32),
 ) -> Result<(GlContext, ID3D11Device, ID3D11DeviceContext, HANDLE, GlProcs, GpuSurfacePair, *mut c_void), String> {
     let gl_ctx = GlContext::create()?;
     let procs = GlProcs::load()?;
@@ -973,7 +986,7 @@ fn try_init_gpu_interop(
         return Err("wglDXOpenDeviceNV failed".into());
     }
 
-    let surface = match GpuSurfacePair::create(&d3d_dev, gl_dev, &procs, DEFAULT_W, DEFAULT_H) {
+    let surface = match GpuSurfacePair::create(&d3d_dev, gl_dev, &procs, init_size.0, init_size.1) {
         Ok(s) => s,
         Err(e) => {
             unsafe {
@@ -1026,6 +1039,7 @@ fn run_sw_fallback(
     rc_render: FnMpvRenderRender,
     rc_update: FnMpvRenderUpdate,
     rc_set_cb: FnMpvRenderSetCb,
+    init_size: (u32, u32),
     reason: String,
     init_tx: std::sync::mpsc::Sender<Result<(TransportMode, Option<String>), String>>,
 ) {
@@ -1056,8 +1070,8 @@ fn run_sw_fallback(
             Arc::as_ptr(&wake) as *mut c_void,
         );
     }
-    let mut w = DEFAULT_W;
-    let mut h = DEFAULT_H;
+    let mut w = init_size.0.clamp(16, 1920);
+    let mut h = init_size.1.clamp(16, 1080);
     let mut frame_seq = 0u64;
     let mut generation = next_frame_generation();
     mailbox.update(|s| {
@@ -1227,5 +1241,17 @@ mod tests {
         let cleared = session.mailbox().snapshot();
         assert!(!cleared.has_video_frame, "a clear must not count as a video frame");
         assert!(cleared.frame_seq > snap1.frame_seq);
+    }
+
+    #[test]
+    fn render_session_honors_initial_size_without_resize() {
+        if locate_libmpv().is_none() {
+            return;
+        }
+        let session = MpvRenderSession::new_with_size(None, Some((1920, 1080)))
+            .expect("create 1080p MpvRenderSession");
+        let snap = session.mailbox().snapshot();
+        assert_eq!((snap.width, snap.height), (1920, 1080));
+        assert_eq!(snap.mode, TransportMode::GpuInteropD3d11);
     }
 }

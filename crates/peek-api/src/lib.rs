@@ -8,7 +8,7 @@ use std::time::Duration;
 use peek_domain::{
     AuthenticatedServer, DiscoveredServer, MediaChapter, MediaItem, MediaItemKind, MediaItemSource,
     MediaLibraryError, MediaLibraryKindFilter, MediaLibraryQuery, MediaLibraryStatusFilter,
-    MediaPage, MediaPerson, MediaSourceInfo, MediaStream, PlaybackPlan,
+    MediaPage, MediaPerson, MediaSourceInfo, MediaStream, PlaybackBitrate, PlaybackPlan,
     PlaybackSettings, ServerKind,
 };
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
@@ -24,6 +24,12 @@ pub const DEVICE_NAME: &str = "Windows";
 pub const CLIENT_VERSION: &str = "0.2.0";
 
 const TICKS_PER_MS: i64 = 10_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPlaybackPlan {
+    pub plan: PlaybackPlan,
+    pub source: &'static str,
+}
 
 /// Quick Connect authorization state returned by Jellyfin `/QuickConnect/*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,7 +343,7 @@ impl EmbyClient {
                 &[
                     ("UserId", &session.user_id),
                     ("Limit", &limit_s),
-                    ("Fields", "Overview,CommunityRating,PrimaryImageAspectRatio,Path"),
+                    ("Fields", "Overview,CommunityRating,PrimaryImageAspectRatio,MediaSources,Path"),
                 ],
             )
             .await?;
@@ -376,7 +382,7 @@ impl EmbyClient {
             ("IncludeItemTypes", "Movie,Episode,Video"),
             ("MediaTypes", "Video"),
             ("Filters", "IsNotFolder"),
-            ("Fields", "Overview,ProductionYear,RunTimeTicks,UserData,SeriesName,Path"),
+            ("Fields", "Overview,ProductionYear,RunTimeTicks,UserData,SeriesName,MediaSources,Path"),
             ("EnableUserData", "true"),
             ("EnableTotalRecordCount", "false"),
             ("Limit", "30"),
@@ -609,6 +615,7 @@ impl EmbyClient {
                     ("SortBy", "PremiereDate"),
                     ("SortOrder", "Descending"),
                     ("Limit", limit_s.as_str()),
+                    ("Fields", "Overview,PrimaryImageAspectRatio,Genres,ProviderIds,MediaSources,Path"),
                 ],
             )
             .await?;
@@ -698,7 +705,9 @@ impl EmbyClient {
         start_position_ms: u64,
         settings: &PlaybackSettings,
     ) -> Result<PlaybackPlan, MediaLibraryError> {
-        playback::resolve_plan(self, session, item_id, preferred_source_id, start_position_ms, settings, false).await
+        playback::resolve_plan(self, session, item_id, preferred_source_id, start_position_ms, settings, false)
+            .await
+            .map(|resolved| resolved.plan)
     }
 
     pub async fn resolve_playback_plan_for_item(
@@ -709,10 +718,71 @@ impl EmbyClient {
         start_position_ms: u64,
         settings: &PlaybackSettings,
     ) -> Result<PlaybackPlan, MediaLibraryError> {
+        self.resolve_playback_plan_for_item_detailed(
+            session,
+            item,
+            preferred_source_id,
+            start_position_ms,
+            settings,
+        )
+        .await
+        .map(|resolved| resolved.plan)
+    }
+
+    pub async fn resolve_playback_plan_for_item_detailed(
+        &self,
+        session: &AuthenticatedServer,
+        item: &MediaItem,
+        preferred_source_id: Option<&str>,
+        start_position_ms: u64,
+        settings: &PlaybackSettings,
+    ) -> Result<ResolvedPlaybackPlan, MediaLibraryError> {
+        if let Some(plan) = playback::try_direct_http_plan(
+            item,
+            preferred_source_id,
+            start_position_ms,
+            settings,
+        ) {
+            return Ok(ResolvedPlaybackPlan {
+                plan,
+                source: "cached_http_direct",
+            });
+        }
+        let is_strm = playback::is_strm_source(item, preferred_source_id);
+        let needs_detail_refresh = item.media_sources.is_empty()
+            || item.media_sources.iter().all(|s| s.protocol.is_none());
+        if settings.max_streaming_bitrate == PlaybackBitrate::Original
+            && is_strm
+            && needs_detail_refresh
+        {
+            match self.fetch_item_detail(session, &item.id).await {
+                Ok(detail) => {
+                    if let Some(plan) = playback::try_direct_http_plan(
+                        &detail,
+                        preferred_source_id,
+                        start_position_ms,
+                        settings,
+                    ) {
+                        return Ok(ResolvedPlaybackPlan {
+                            plan,
+                            source: "detail_http_direct",
+                        });
+                    }
+                }
+                Err(MediaLibraryError::Unauthorized) => return Err(MediaLibraryError::Unauthorized),
+                Err(_) => {}
+            }
+        }
         playback::resolve_plan(
-            self, session, &item.id, preferred_source_id, start_position_ms, settings,
-            playback::is_strm_source(item, preferred_source_id),
-        ).await
+            self,
+            session,
+            &item.id,
+            preferred_source_id,
+            start_position_ms,
+            settings,
+            is_strm,
+        )
+        .await
     }
 
     pub async fn report_playback(
@@ -1065,6 +1135,12 @@ fn parse_media_source(v: &Value) -> MediaSourceInfo {
         video_range,
         audio_codec: first_audio.and_then(|s| s.codec.clone()),
         path: read_str(v, "Path"),
+        protocol: read_str(v, "Protocol"),
+        requires_opening: v
+            .get("RequiresOpening")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        required_http_headers: playback::required_headers(v),
         supports_direct_play: v
             .get("SupportsDirectPlay")
             .and_then(Value::as_bool)
@@ -1283,5 +1359,74 @@ mod tests {
         assert_eq!(plan.start_position_ms, 12_000);
         assert!(plan.stream_url.contains("MediaSourceId=src-hdr"));
         assert!(plan.stream_url.contains("stream.mkv"));
+    }
+
+    #[tokio::test]
+    async fn listing_endpoints_request_media_sources_and_parser_keeps_http_direct_fields() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_srv = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                seen_srv.lock().unwrap().push(line);
+                let body = r#"{"Items":[]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = EmbyClient::new(SessionExpiryCoordinator::default()).unwrap();
+        let session = AuthenticatedServer {
+            server: DiscoveredServer {
+                kind: ServerKind::Jellyfin,
+                name: "Test".into(),
+                version: "12".into(),
+                server_id: "srv-1".into(),
+                api_base_uri: Url::parse(&format!("http://{addr}")).unwrap(),
+            },
+            user_id: "u-1".into(),
+            user_name: "Tester".into(),
+            device_id: "dev-1".into(),
+            access_token: "tok-1".into(),
+        };
+
+        let _ = client.fetch_recommendations(&session, &[]).await.unwrap();
+        let _ = client.fetch_similar_items(&session, "m-1", 6).await.unwrap();
+        let _ = client.fetch_person_works(&session, "p-1", 6).await.unwrap();
+
+        let paths = seen.lock().unwrap().clone();
+        assert_eq!(paths.len(), 3);
+        for line in &paths {
+            assert!(
+                line.contains("MediaSources") && line.contains("Path"),
+                "missing MediaSources/Path in request line: {line}"
+            );
+        }
+
+        let parsed = parse_media_source(&json!({
+            "Id": "ms-http",
+            "Protocol": "Http",
+            "Path": "https://cdn.example.test/file.mp4",
+            "RequiresOpening": false,
+            "RequiredHttpHeaders": { "Referer": "https://cdn.example.test/" }
+        }));
+        assert_eq!(parsed.protocol.as_deref(), Some("Http"));
+        assert!(!parsed.requires_opening);
+        assert_eq!(
+            parsed.required_http_headers,
+            [("Referer".into(), "https://cdn.example.test/".into())]
+        );
     }
 }

@@ -5,7 +5,7 @@ Windows x64 原生 Rust 重构版 Jellyfin / Emby 桌面客户端。
 - 架构、实测数据与 v2 规划见 [docs/ROADMAP.md](docs/ROADMAP.md)
 - 设计系统、配色令牌与动效物理规范见 [DESIGN.md](DESIGN.md)
 - 工程速查与模块说明见 [CLAUDE.md](CLAUDE.md)
-- v0.1.7 更新与验证记录见 [版本说明](docs/releases/v0.1.7.md)
+- v0.1.8 更新与验证记录见 [版本说明](docs/releases/v0.1.8.md)
 - 项目约束与防踩坑规则见 [.agents/rules/peek-rs-guardrails.md](.agents/rules/peek-rs-guardrails.md)
 - 构建、零拷贝互通基准与无播放 QA 手册见 [.agents/skills/peek-rs-verify/SKILL.md](.agents/skills/peek-rs-verify/SKILL.md)
 
@@ -21,8 +21,8 @@ Windows x64 原生 Rust 重构版 Jellyfin / Emby 桌面客户端。
 
 ## 当前验证基线
 
-- **工作区测试**：162 项通过，2 项忽略，0 项失败，包含 WGSL `naga` 校验。
-- **便携包体积**：约 `51.89 MiB`，包含 `PEeK.exe`、`libmpv-2.dll`、第三方声明与使用说明。
+- **工作区测试**：169 项通过，2 项忽略，0 项失败，包含 WGSL `naga` 校验。
+- **便携包体积**：约 `51.96 MB`，包含 `PEeK.exe`、`libmpv-2.dll`、第三方声明与使用说明。
 - **启动与画面**：Vulkan / DX12 启动检查通过；深浅主题在 1280×800、1880×960、720×520 下完成非播放浏览和连续帧检查。
 
 ## 开发与打包命令（PowerShell）

@@ -64,7 +64,7 @@ jobs:
           $version = if ($tag -match '^v(?<ver>\d+\.\d+\.\d+(?:\.\d+)?)$') {
             $Matches.ver
           } else {
-            '0.1.7'
+            '0.1.8'
           }
 
           "TAG_NAME=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -73,7 +73,7 @@ jobs:
           Write-Host "Resolved TAG_NAME=$tag APP_VERSION=$version PUBLISH_RELEASE=$publish"
 
       - name: Run headless-safe workspace tests
-        run: cargo test --workspace --no-fail-fast -- --skip render_session_inits_gpu_interop_and_draws_test_pattern --skip headless_libmpv_lifecycle_and_properties
+        run: cargo test --workspace --no-fail-fast -- --skip render_session_inits_gpu_interop_and_draws_test_pattern --skip render_session_honors_initial_size_without_resize --skip headless_libmpv_lifecycle_and_properties
 
       - name: Build release binary (with embedded PE icon & VersionInfo)
         env:

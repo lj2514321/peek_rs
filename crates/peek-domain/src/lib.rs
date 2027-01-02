@@ -204,6 +204,12 @@ pub struct MediaSourceInfo {
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub requires_opening: bool,
+    #[serde(default)]
+    pub required_http_headers: Vec<(String, String)>,
+    #[serde(default)]
     pub supports_direct_play: bool,
     #[serde(default)]
     pub supports_direct_stream: bool,

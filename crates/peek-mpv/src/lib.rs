@@ -324,10 +324,9 @@ impl MpvRuntime {
                 fn_destroy,
             };
 
-            // Safe baseline options (lua/osc/libplacebo/vulkan may be stripped in bundled libmpv builds).
+            // Safe baseline options (lua/osc/libplacebo/vulkan are stripped in bundled libmpv builds).
             for (k, v) in [
                 ("keep-open", "yes"),
-                ("osc", "no"),
                 ("input-default-bindings", "no"),
                 ("input-vo-keyboard", "no"),
             ] {
@@ -426,9 +425,13 @@ impl MpvRuntime {
 
             for (k, v) in [
                 ("keep-open", "yes"),
-                ("osc", "no"),
                 ("input-default-bindings", "no"),
                 ("input-vo-keyboard", "no"),
+                ("cache", "yes"),
+                ("demuxer-max-bytes", "64MiB"),
+                ("demuxer-max-back-bytes", "16MiB"),
+                ("demuxer-readahead-secs", "15"),
+                ("network-timeout", "15"),
             ] {
                 if let Err(e) = runtime.set_option(k, v) {
                     eprintln!("[peek-mpv] optional option {k}={v} ignored: {e}");
@@ -566,6 +569,17 @@ impl MpvRuntime {
     pub fn open_plan(&self, plan: &PlaybackPlan) -> Result<(), MpvError> {
         self.set_hwdec(plan.hwdec)?;
         self.set_http_headers(&plan.http_headers)?;
+        let is_http = plan.is_remote
+            || plan.stream_url.starts_with("http://")
+            || plan.stream_url.starts_with("https://");
+        let lavf_opts = if is_http {
+            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2"
+        } else {
+            ""
+        };
+        if let Err(e) = self.set_property_str("stream-lavf-o", lavf_opts) {
+            eprintln!("[peek-mpv] optional property stream-lavf-o ignored: {e}");
+        }
         if plan.start_position_ms > 0 {
             let sec = plan.start_position_ms as f64 / 1000.0;
             self.set_property_str("start", &format!("{sec:.2}"))?;

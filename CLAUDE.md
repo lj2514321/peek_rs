@@ -16,7 +16,7 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY, Env:ALL_PROXY -ErrorAction SilentlyContinue
 $env:NO_PROXY = '*'
 
-# Full workspace tests (78/78; includes naga validation for all 7 WGSL shaders)
+# Full workspace tests (169/169 passed; 2 ignored GPU tests; includes naga validation for all WGSL shaders)
 cargo test --workspace --no-fail-fast -- --nocapture
 
 # Zero-copy GPU interop benchmark (GTX 1660 Vulkan & DX12 vs SW upload)
@@ -66,8 +66,8 @@ Diagnostics env flags (off by default):
 
 ## Tests
 
-`cargo test --workspace --no-fail-fast -- --nocapture` runs **78 / 78** unit & integration tests:
-- `peek-api` (2): loopback HTTP discovery/auth/401 expiry, multi-version & HDR playback plan parsing.
-- `peek-app` (59): dock magnification/scrub/clicks, `ScrollSpring` velocity/reversal/rubber-band/hover deferral, `AnchorCard` & quick-play isolation, floating rail arrow visibility/hit-testing, detail layout/flight landing, image cache/codecs/pruning, CJK truncation, Morandi placeholders, toast expiry, local draft picker, icon SVGs, fluid card hover (`Glide` never overshoots, `follow` trails the scale, lazy non-bouncing release, press sink/float, pointer momentum seed, velocity continuity across retargets), player HUD (`HudAnim` 240/160 ms curves & 3 s auto-hide, `cubic_bezier` solver, island breakpoints `680/470/940`, chapter index/ticks, `m:ss` time format, rate label, `PeekLiquidSlider` press/drag/release/hover messages, track detail/title strings).
-- `peek-gpu` (4): 16-byte uniform alignment, 12-slot refract config, `naga` validation across all 7 WGSL shaders.
-- `peek-local` (2), `peek-mpv` (5, incl. live `MpvRenderSession` GPU interop test pattern & `chapter-list` JSON), `peek-storage` (3, incl. Windows Credential Manager & legacy import), `peek-win32` (3).
+`cargo test --workspace --no-fail-fast -- --nocapture` runs **169 / 169** unit & integration tests (2 ignored):
+- `peek-api` (13): loopback HTTP discovery/auth/401 expiry, multi-version & HDR playback plan parsing, direct HTTP STRM fast-path, `MediaSources`/`Path` field coverage, and no-cascade timeout guard.
+- `peek-app` (131, 1 ignored): dock magnification/scrub/clicks, `ScrollSpring`, `AnchorCard`, floating rail arrows, detail layout, image cache/codecs/pruning, CJK truncation, fluid card hover, player HUD, parallel `MpvRenderSession` init arrival orders / errors / stale session cleanup, settings & updater tests.
+- `peek-gpu` (7, 1 ignored): 16-byte uniform alignment, 12-slot refract config, library curve math, `naga` validation across all WGSL shaders.
+- `peek-local` (2), `peek-mpv` (6, incl. live `MpvRenderSession` GPU interop test pattern, `new_with_size(1920, 1080)` & `chapter-list` JSON), `peek-storage` (7, incl. Windows Credential Manager & legacy import), `peek-win32` (3).
