@@ -188,7 +188,7 @@ pub enum Message {
     LibraryApplyFilters,
     LibraryClearFilters,
     LibraryLoadMore,
-    LibraryLoaded(Result<(Vec<MediaItem>, usize, bool), String>),
+    LibraryLoaded(crate::library_cache::Ticket, Result<(Vec<MediaItem>, usize), String>),
 
     // Search
     SearchInputChanged(String),

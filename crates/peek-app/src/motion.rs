@@ -445,6 +445,8 @@ pub struct HeroTurn {
 /// Whenever `is_active()` returns `false`, no animation timer runs (0% idle CPU/GPU cost).
 #[derive(Debug, Clone)]
 pub struct MotionState {
+    pub reveals: crate::widgets::card_reveal::RevealBook,
+    pub reveal_scope: String,
     pub ui: crate::ui_motion::UiMotion,
     pub last_tick: Instant,
     pub hero_turn: Option<HeroTurn>,
@@ -505,6 +507,8 @@ impl MotionState {
     pub fn new(glow_a: [f32; 3], glow_b: [f32; 3]) -> Self {
         Self {
             ui: crate::ui_motion::UiMotion::default(),
+            reveals: Default::default(),
+            reveal_scope: String::new(),
             last_tick: Instant::now(),
             // Magic UI spring: mass=0.1, stiffness=150, damping=12 => ω=√(k/m)=38.73, ζ=c/(2√(km))=1.55.
             hero_turn: None,

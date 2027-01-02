@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PEeK · 媒体卡片错峰预览</title>
+<style>
+  :root { color-scheme:light; --canvas:#e7e3dc; --paper:#f3f0ea; --surface:#ffffff7a; --ink:#282d32; --muted:#747c76; --accent:#566a5d; --line:#3944381a; --button:#ffffffa3; font-family:"Segoe UI Variable Text","Microsoft YaHei UI",sans-serif; background:var(--paper); color:var(--ink); }
+  :root[data-theme="dark"] { color-scheme:dark; --canvas:#232830; --paper:#1e232a; --surface:#f4f0ea0a; --ink:#f5f2ec; --muted:#a1aaa7; --accent:#e7d3ba; --line:#f4f0ea20; --button:#f4f0ea12; }
+  * { box-sizing:border-box; } body { margin:0; padding:32px 28px 22px; } main { max-width:1190px; margin:auto; }
+  button,input { font:inherit; } button { color:inherit; cursor:pointer; } button:focus-visible,input:focus-visible,a:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
+  header { display:flex; justify-content:space-between; align-items:end; gap:20px; margin-bottom:22px; } .brand { color:var(--accent); font-weight:750; letter-spacing:-1px; font-size:23px; }
+  .brand span { color:var(--muted); font-size:12px; font-weight:450; letter-spacing:0; margin-left:16px; } h1 { font-family:"Segoe UI Variable Display","Microsoft YaHei UI",sans-serif; font-size:28px; font-weight:650; letter-spacing:-.7px; margin:13px 0 8px; }
+  .intro { font-size:13px; color:var(--muted); margin:0; line-height:1.8; } .quiet { border:1px solid var(--line); background:var(--button); border-radius:12px; padding:9px 13px; font-size:12px; white-space:nowrap; }
+  .controls { display:flex; align-items:center; gap:20px; flex-wrap:wrap; padding:14px 17px; background:var(--surface); border:1px solid var(--line); border-radius:16px; margin-bottom:18px; font-size:12px; }
+  #replay { padding:10px 17px; border:0; border-radius:11px; background:var(--accent); color:var(--paper); font-weight:600; } label { display:inline-flex; align-items:center; gap:7px; cursor:pointer; color:var(--muted); } input { accent-color:var(--accent); margin:0; width:14px; height:14px; } .controls .spacer { flex:1; }
+  .comparisons { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+  .lane { min-width:0; border:1px solid var(--line); border-radius:20px; overflow:hidden; background:var(--canvas); } .lane-head { padding:19px 19px 16px; background:var(--surface); border-bottom:1px solid var(--line); }
+  .title-row { display:flex; align-items:center; gap:9px; } .letter { font:12px "Cascadia Mono",monospace; width:24px; height:24px; border:1px solid var(--line); border-radius:8px; display:grid; place-items:center; color:var(--accent); }
+  h2 { font-size:17px; font-weight:650; margin:0; letter-spacing:-.3px; } .recommended { margin-left:auto; font-size:10px; color:var(--accent); border:1px solid var(--line); padding:3px 7px; border-radius:20px; } .lane-head p { margin:10px 0 0; color:var(--muted); font-size:12px; }
+  .viewport { height:416px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#89928665 transparent; padding:18px 14px 16px; position:relative; }
+  .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:9px; row-gap:17px; } .card { min-width:0; opacity:0; transform:translateY(var(--rise)) scale(var(--scale)); transform-origin:center 65%; }
+  .card.seen { opacity:1; transform:none; } .card-inner { transition:transform 220ms cubic-bezier(.16,1,.3,1); } .card-inner:hover { transform:translateY(-2px) scale(1.035); }
+  .art { position:relative; aspect-ratio: .64; border-radius:12px; overflow:hidden; isolation:isolate; box-shadow:0 4px 10px #172c2012; background:linear-gradient(135deg,#bdc6b8,#9daea1); }
+  .placeholder { position:absolute; inset:0; display:grid; place-items:center; color:#ffffffc0; font-size:27px; background:linear-gradient(125deg,#ffffff00 20%,#ffffff24 45%,#ffffff00 70%); background-size:250% 100%; animation:breathe 2s ease-in-out infinite; }
+  .cover { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:0; transition:opacity 250ms ease-out; } .image-ready .cover { opacity:1; } .image-ready .placeholder { visibility:hidden; animation:none; }
+  .art::after { content:""; position:absolute; inset:0; border:1px solid #ffffff26; border-radius:inherit; pointer-events:none; } .watched { position:absolute; right:6px; top:6px; z-index:1; font-size:9px; color:#fff; background:#415c4adc; border-radius:5px; padding:3px 5px; opacity:0; transition:opacity 180ms; } .watched.active { opacity:1; }
+  .card h3 { margin:8px 1px 3px; font-weight:550; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .card p { margin:0 1px; font:9px "Cascadia Mono",monospace; color:var(--muted); }
+  .more { display:block; width:100%; margin:22px 0 0; background:var(--surface); border:1px solid var(--line); border-radius:11px; color:var(--accent); padding:10px; font-size:11px; }
+  .lane-foot { display:flex; justify-content:space-between; padding:11px 16px; border-top:1px solid var(--line); color:var(--muted); font-size:10px; gap:10px; background:var(--surface); } .count { font-family:"Cascadia Mono",monospace; }
+  footer { margin-top:18px; display:flex; align-items:start; justify-content:space-between; gap:20px; color:var(--muted); font-size:11px; line-height:1.9; } footer p { margin:0; } #status { color:var(--accent); text-align:right; max-width:340px; }
+  .returning { visibility:hidden; }
+  @keyframes breathe { 0%,100% { background-position:100% 0; } 50% { background-position:0 0; } }
+  @media(max-width:850px) { body { padding:24px 16px; } .comparisons { gap:10px; } .lane-head { padding:15px 12px; } h2 { font-size:14px; } .recommended { display:none; } .viewport { height:360px; padding:13px 10px; } .grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .controls { gap:14px; } }
+  @media(max-width:580px) { header { align-items:start; } h1 { font-size:23px; } .brand span { display:block; margin:5px 0 0; } .comparisons { grid-template-columns:1fr; } .viewport { height:330px; } .grid { grid-template-columns:repeat(3,minmax(0,1fr)); } .recommended { display:block; } footer { flex-direction:column; gap:8px; } #status { text-align:left; } .controls .spacer { display:none; } }
+  @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none !important; transition:none !important; } .card { opacity:1; transform:none; } }
+</style>
+</head>
+<body>
+<main>
+  <header><div><div class="brand">PEeK <span>媒体卡片 · 入场预览</span></div><h1>让卡片依次落位。</h1><p class="intro">三种节奏同步比较。向下滚动，看新卡片如何出现。</p></div><button class="quiet" id="theme" aria-pressed="false">切换暗色</button></header>
+  <div class="controls" aria-label="预览控制">
+    <button id="replay">重新播放</button>
+    <label><input type="checkbox" id="slow-covers" checked>模拟慢封面</label>
+    <label><input type="checkbox" id="slow-motion">半速比较</label>
+    <span class="spacer"></span>
+    <button class="quiet" id="return">模拟返回此页</button><button class="quiet" id="refresh">模拟后台更新</button>
+  </div>
+  <section class="comparisons" aria-label="三种卡片入场方案"></section>
+  <footer><p>首次可见才入场，返回不重播；加载更多只播放新增卡片。<br>卡片先出现，封面加载完成后淡入。此页使用原创示意海报。</p><p id="status" role="status" aria-live="polite">推荐 A：轻上浮，落位干净，节奏最轻。</p></footer>
+</main>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const presets = [
+    {id:'a', name:'轻上浮', description:'轻轻上浮，逐张清晰落位', rise:12, scale:1, duration:360, stagger:32, cap:160},
+    {id:'b', name:'轻缩放', description:'从略小尺寸舒展，位置保持稳定', rise:0, scale:.965, duration:380, stagger:36, cap:180},
+    {id:'c', name:'浮入舒展', description:'上浮与缩放叠加，入场感更明显', rise:20, scale:.975, duration:440, stagger:42, cap:210}
+  ];
+  const names = ['山间','潮汐','原野','回声','沙洲','微光','远行','晨雾','海岸','山影','长夏','星野','风起','静水','绿洲','日落','云端','归途'];
+  const palettes = [['#789387','#d1d0af','#3e625c'],['#6d8b9c','#c0c6bc','#34586c'],['#c5a17b','#e0cfac','#8b745f'],['#9690a3','#d0c3c0','#615e7a'],['#b5b28a','#e1d2ae','#7c8b71'],['#9aada4','#dce0cb','#526f65']];
+  const lanes = [];
+  let generation = 0, returning = false, refreshed = false;
+  function poster(index) {
+    const [base, glow, land] = palettes[index % palettes.length];
+    const name = names[index % names.length];
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="375" viewBox="0 0 240 375"><defs><linearGradient id="s" x2=".8" y2="1"><stop stop-color="${glow}"/><stop offset="1" stop-color="${base}"/></linearGradient></defs><rect width="240" height="375" fill="url(#s)"/><circle cx="${65 + index % 4 * 30}" cy="${86 + index % 3 * 18}" r="44" fill="${glow}" opacity=".75"/><path d="M-20 300Q65 ${105 + index % 4 * 22} 132 255T265 185V390H-20Z" fill="${land}" opacity=".64"/><path d="M-20 330Q110 215 270 285V390H-20Z" fill="${land}" opacity=".77"/><text x="22" y="47" fill="#fff" opacity=".65" font-size="9" letter-spacing="4" font-family="sans-serif">PEEK STUDIES</text><text x="22" y="327" fill="#fff" font-family="Microsoft YaHei UI,sans-serif" font-size="28" letter-spacing="5">${name}</text><path d="M23 345H62" stroke="#fff" opacity=".5"/></svg>`;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+  function counts(lane) {
+    lane.counter.textContent = `${lane.grid.querySelectorAll('.seen').length} / ${lane.grid.children.length} 已入场`;
+  }
+  function loadCover(card, index, cached = false) {
+    if (card.dataset.imageStarted) return;
+    card.dataset.imageStarted = 'true';
+    const token = generation;
+    const delay = !cached && $('slow-covers').checked ? 220 + (index * 137) % 900 : 0;
+    setTimeout(() => {
+      if (token !== generation || !card.isConnected) return;
+      const image = card.querySelector('img');
+      image.onload = () => { if (token === generation) card.classList.add('image-ready'); };
+      image.onerror = () => { card.querySelector('.placeholder').textContent = names[index % names.length][0]; };
+      image.src = poster(index);
+    }, delay);
+  }
+  function enter(lane, cards) {
+    const p = lane.preset, multiplier = $('slow-motion').checked ? 2 : 1;
+    cards.sort((a,b) => Number(a.dataset.index) - Number(b.dataset.index));
+    cards.forEach((card, index) => {
+      card.classList.add('seen');
+      if (!reduced.matches) {
+        card.animate([{opacity:0,transform:`translateY(${p.rise}px) scale(${p.scale})`},{opacity:1,transform:'translateY(0) scale(1)'}], {duration:p.duration * multiplier, delay:Math.min(index * p.stagger,p.cap) * multiplier, easing:'cubic-bezier(.16,1,.3,1)', fill:'backwards'});
+      }
+      loadCover(card, Number(card.dataset.index));
+      lane.observer.unobserve(card);
+    });
+    counts(lane);
+  }
+  function append(lane, amount) {
+    const start = lane.grid.children.length;
+    for (let index = start; index < start + amount; index++) {
+      const card = document.createElement('article');
+      card.className = 'card'; card.dataset.index = index;
+      card.innerHTML = `<div class="card-inner"><div class="art"><span class="placeholder" aria-hidden="true">${names[index % names.length][0]}</span><img class="cover" alt="${names[index % names.length]}示意海报"><span class="watched">已看</span></div><h3>${names[index % names.length]}</h3><p>${2020 + index % 7} · ${index % 2 ? 'FILM' : 'SERIES'}</p></div>`;
+      lane.grid.append(card); lane.observer.observe(card);
+    }
+    counts(lane);
+  }
+  function mount() {
+    generation++; returning = false; refreshed = false;
+    lanes.forEach(lane => lane.observer.disconnect());
+    lanes.length = 0;
+    const root = document.querySelector('.comparisons'); root.replaceChildren(); root.classList.remove('returning');
+    presets.forEach((preset, index) => {
+      const section = document.createElement('section'); section.className = 'lane'; section.dataset.preset = preset.id;
+      section.style.setProperty('--rise',preset.rise + 'px'); section.style.setProperty('--scale',preset.scale);
+      section.innerHTML = `<div class="lane-head"><div class="title-row"><span class="letter">${preset.id.toUpperCase()}</span><h2>${preset.name}</h2>${index === 0 ? '<span class="recommended">推荐</span>' : ''}</div><p>${preset.description}</p></div><div class="viewport" tabindex="0" role="region" aria-label="${preset.name}可滚动预览"><div class="grid"></div><button class="more">加载更多卡片</button></div><div class="lane-foot"><span>向下滚动继续比较</span><span class="count"></span></div>`;
+      root.append(section);
+      const lane = {preset, section, viewport:section.querySelector('.viewport'), grid:section.querySelector('.grid'), counter:section.querySelector('.count')};
+      lane.observer = new IntersectionObserver(entries => {
+        const cards = entries.filter(entry => entry.isIntersecting && !entry.target.classList.contains('seen')).map(entry => entry.target);
+        if (cards.length) enter(lane,cards);
+      }, {root:lane.viewport,threshold:.12});
+      lane.section.querySelector('.more').onclick = () => {
+        append(lane,6);
+        $('status').textContent = `${preset.id.toUpperCase()} 新增 6 张卡片；已出现的卡片保持原位。`;
+      };
+      lanes.push(lane); append(lane,12);
+    });
+  }
+  $('replay').onclick = () => { mount(); $('status').textContent = '三种方案同步重新播放。'; };
+  $('slow-covers').onchange = $('slow-motion').onchange = () => { mount(); $('status').textContent = '预览设置已更新，三种方案同步播放。'; };
+  $('theme').onclick = () => {
+    const dark = document.documentElement.dataset.theme !== 'dark';
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    $('theme').setAttribute('aria-pressed', String(dark)); $('theme').textContent = dark ? '切换亮色' : '切换暗色';
+  };
+  $('return').onclick = () => {
+    if (returning) return; returning = true;
+    const token = generation, root = document.querySelector('.comparisons'); root.classList.add('returning');
+    setTimeout(() => {
+      if (token !== generation) return;
+      root.classList.remove('returning'); returning = false;
+      $('status').textContent = '已从缓存返回：保留滚动位置，已出现的卡片不重播。';
+    },180);
+  };
+  $('refresh').onclick = () => {
+    refreshed = !refreshed;
+    lanes.forEach(lane => lane.grid.querySelectorAll('.watched').forEach((badge,index) => badge.classList.toggle('active',refreshed && index % 4 === 1)));
+    $('status').textContent = '后台数据已更新：已看状态就地变化，卡片与浏览位置保持稳定。';
+  };
+  reduced.addEventListener('change',() => { if (reduced.matches) document.getAnimations().filter(animation => animation.effect?.getComputedTiming().endTime < Infinity).forEach(animation => animation.finish()); });
+  window.cardStaggerPreview = {presets,lanes,get generation(){return generation;}};
+  mount();
+})();
+</script>
+</body>
+</html>

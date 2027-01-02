@@ -5,6 +5,7 @@ Windows x64 原生 Rust 重构版 Jellyfin / Emby 桌面客户端。
 - 架构、实测数据与 v2 规划见 [docs/ROADMAP.md](docs/ROADMAP.md)
 - 设计系统、配色令牌与动效物理规范见 [DESIGN.md](DESIGN.md)
 - 工程速查与模块说明见 [CLAUDE.md](CLAUDE.md)
+- v0.1.7 更新与验证记录见 [版本说明](docs/releases/v0.1.7.md)
 - 项目约束与防踩坑规则见 [.agents/rules/peek-rs-guardrails.md](.agents/rules/peek-rs-guardrails.md)
 - 构建、零拷贝互通基准与无播放 QA 手册见 [.agents/skills/peek-rs-verify/SKILL.md](.agents/skills/peek-rs-verify/SKILL.md)
 
@@ -16,12 +17,13 @@ Windows x64 原生 Rust 重构版 Jellyfin / Emby 桌面客户端。
 - **影院级媒体详情页**：`DetailBackdropPrimitive` GPU 预乘 Alpha `C¹` 平滑羽化剧照背景（`0.35×` 视差）、多版本源切换与 HDR 标签解析、16:9 剧集选集轨、3:2 Bento、章节速跳条与 1:1 演职员轨。
 - **零拷贝应用内播放器 (`Page::Player`)**：`libmpv` Render API (`vo=libmpv`) → `WGL_NV_DX_interop2` → D3D11 双缓冲 NT 共享句柄 → `wgpu::Texture`（显式 `sw-upload` 回退），Liquid Glass 控制条直接浮在视频上实时折射画面，支持 `2.5s` 自动渐隐、真全屏、音轨/字幕/倍速/切集与完整快捷键。
 - **安全存储**：SQLite (WAL) 存配置与缓存，Windows Credential Manager 存会话凭据，默认关闭含原始 URL 的 `mpv_runtime.log`。
+- **搜索与媒体库动效**：搜索框果冻回弹、搜索面板扭曲展开、首次可见卡片错峰入场和封面淡入；媒体库采用仅纵向的曲面透视（弧度 13%、上下吸附 2%、牵引距离 70px），缓存先展示并后台刷新，恢复筛选、排序和滚动位置。
 
 ## 当前验证基线
 
-- **单元测试**：`60 / 60` 通过（含全部 7 个 WGSL 着色器 `naga` 校验）。
-- **便携包体积**：`50.62 MB`（`PEeK.exe` 19.40 MB + `libmpv-2.dll` 28.39 MB + `THIRD_PARTY_NOTICES.txt` 2.83 MB）。
-- **启动冒烟**：Vulkan `NVIDIA GeForce GTX 1660`，`boot_ms: ~12–14 ms`，`ws_mb: 13.1 MB / priv_mb: 3.0 MB`。
+- **工作区测试**：162 项通过，2 项忽略，0 项失败，包含 WGSL `naga` 校验。
+- **便携包体积**：约 `51.89 MiB`，包含 `PEeK.exe`、`libmpv-2.dll`、第三方声明与使用说明。
+- **启动与画面**：Vulkan / DX12 启动检查通过；深浅主题在 1280×800、1880×960、720×520 下完成非播放浏览和连续帧检查。
 
 ## 开发与打包命令（PowerShell）
 

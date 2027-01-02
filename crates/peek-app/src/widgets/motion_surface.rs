@@ -10,7 +10,7 @@ use iced::advanced::{Clipboard, Shell};
 use iced::{Element, Event, Length, Rectangle, Size, Transformation, Vector, mouse, window};
 
 use crate::messages::Message;
-use crate::ui_motion::{DISCLOSURE, Tween};
+use crate::ui_motion::{DISCLOSURE, SearchAnchor, Tween};
 
 #[derive(Debug)]
 struct SurfaceState {
@@ -32,6 +32,7 @@ pub struct MotionSurface<'a> {
     barrier_top: f32,
     menu_keys: bool,
     resize_key: usize,
+    genie: Option<(f32, SearchAnchor)>,
 }
 
 impl<'a> MotionSurface<'a> {
@@ -48,10 +49,15 @@ impl<'a> MotionSurface<'a> {
             barrier_top: 0.0,
             menu_keys: false,
             resize_key: 0,
+            genie: None,
         }
     }
     pub fn translate(mut self, x: f32, y: f32) -> Self {
         self.offset = Vector::new(x, y);
+        self
+    }
+    pub fn genie(mut self, progress: f32, anchor: SearchAnchor) -> Self {
+        self.genie = Some((progress, anchor));
         self
     }
     pub fn scale(mut self, scale: f32) -> Self {
@@ -229,7 +235,18 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MotionSurface<'_> {
                 )
             });
         };
-        if self.reveal < 1.0 || self.resize {
+        if let Some((progress, anchor)) = &self.genie {
+            let panel = child.bounds();
+            let source = anchor.lock().ok().and_then(|anchor| *anchor).unwrap_or(Rectangle {
+                x: panel.center_x() - 159.0,
+                y: panel.y - 49.0,
+                width: 318.0,
+                height: 40.0,
+            });
+            peek_gpu::search_genie::draw(renderer, *viewport, panel, source, *progress, |renderer| {
+                draw(renderer, *viewport)
+            });
+        } else if self.reveal < 1.0 || self.resize {
             if let Some(clip) = viewport.intersection(&layout.bounds()) {
                 renderer.with_layer(clip, |renderer| draw(renderer, clip));
             }

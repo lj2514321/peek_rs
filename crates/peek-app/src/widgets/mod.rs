@@ -1,9 +1,12 @@
 pub mod backdrop;
 pub mod controls;
+pub mod card_reveal;
 pub mod dialogs;
 pub mod hover_button;
 pub mod hover_card;
+pub mod jelly_search;
 pub mod liquid_slider;
+pub mod library_curve;
 pub mod motion_surface;
 pub mod slide;
 pub mod smooth_scroll;

@@ -6,6 +6,7 @@ mod gpu_backend;
 mod icons;
 mod image_cache;
 mod local_library;
+mod library_cache;
 mod messages;
 mod motion;
 mod recommendations;
@@ -111,6 +112,7 @@ fn main() -> iced::Result {
         size: Size::new(1280.0, 800.0),
         min_size: Some(Size::new(720.0, 520.0)),
         decorations: false,
+        exit_on_close_request: false,
         icon: load_window_icon(),
         // WindowFrame applies the design radius to the whole native window.
         platform_specific: window::settings::PlatformSpecific {
@@ -174,6 +176,7 @@ struct PeekApp {
     lib_filter_draft_year: String,
     lib_filter_draft_search: String,
     lib_filter_year_error: Option<String>,
+    library: library_cache::LibraryState,
 
     // Search
     search_input: String,
@@ -416,6 +419,7 @@ impl PeekApp {
             lib_filter_draft_year: String::new(),
             lib_filter_draft_search: String::new(),
             lib_filter_year_error: None,
+            library: library_cache::LibraryState::default(),
             search_input: String::new(),
             search_history,
             search_results: Vec::new(),
@@ -509,6 +513,7 @@ impl PeekApp {
         };
 
         app.motion.ui = ui_motion::UiMotion::new(app.compact_dock, app.settings.auto_check_updates);
+        app.restore_library_browse();
 
         let hwnd_task = window::oldest()
             .and_then(window::raw_id::<Message>)
@@ -624,6 +629,14 @@ impl PeekApp {
 
     fn update(&mut self, msg: Message) -> Task<Message> {
         let task = self.update_inner(msg);
+        self.motion.reveal_scope = match &self.page {
+            Page::Tab(Tab::Library) => format!("library/{}", self.library.key),
+            Page::Tab(tab) => format!("{tab:?}"),
+            Page::PersonWorks(person) => format!("person/{}", person.id),
+            Page::Search => "search".into(),
+            Page::Detail => "detail".into(),
+            Page::Player => "player".into(),
+        };
         self.sync_ui_motion(Instant::now());
         task
     }
@@ -664,6 +677,10 @@ impl PeekApp {
                 return window::oldest().and_then(window::toggle_maximize);
             }
             Message::WindowClose => {
+                if let Some(frame) = &self.window_frame {
+                    frame.hide_for_exit();
+                }
+                self.persist_library_browse();
                 self.release_player_session();
                 return iced::exit();
             }
@@ -714,6 +731,7 @@ impl PeekApp {
                 if matches!(self.page, Page::Tab(cur) if cur == tab) {
                     return Task::none();
                 }
+                if matches!(self.page, Page::Tab(Tab::Library)) { self.persist_library_browse(); }
                 let from_idx = self.motion.dock_active_slot;
                 let to_idx = tab_index(tab);
                 let pal = PeekPalette::for_preset(self.settings.theme_preset);
@@ -739,7 +757,7 @@ impl PeekApp {
                         self.load_home_task()
                     }
                     Tab::Home => self.check_daily_picks(),
-                    Tab::Library if self.session.is_some() && self.lib_items.is_empty() => {
+                    Tab::Library if self.session.is_some() => {
                         self.load_library_task(false)
                     }
                     Tab::Favorites if self.session.is_some() => self.load_favorites_task(),
@@ -748,7 +766,7 @@ impl PeekApp {
                     }
                     _ => Task::none(),
                 };
-                return Task::batch([reset_scroll, load_task]);
+                return if tab == Tab::Library { load_task } else { Task::batch([reset_scroll, load_task]) };
             }
             Message::ToggleCompactDock => {
                 self.compact_dock = !self.compact_dock;
@@ -965,6 +983,10 @@ impl PeekApp {
                     gb,
                 );
                 self.page = target_page;
+                if matches!(self.page, Page::Tab(Tab::Library)) {
+                    self.library.scroll = restore_y;
+                    return self.load_library_task(false);
+                }
                 let restore_main = iced::widget::operation::scroll_to(
                     iced::widget::Id::new("main_scroll"),
                     iced::widget::scrollable::AbsoluteOffset {
@@ -1236,22 +1258,7 @@ impl PeekApp {
                 return self.load_library_task(false);
             }
             Message::LibraryLoadMore => return self.load_library_task(true),
-            Message::LibraryLoaded(res) => {
-                self.lib_loading = false;
-                match res {
-                    Ok((items, total, append)) => {
-                        let tasks = self.queue_images_for(&items, 440);
-                        if append {
-                            self.lib_items.extend(items);
-                        } else {
-                            self.lib_items = items;
-                        }
-                        self.lib_total = total;
-                        return Task::batch(tasks);
-                    }
-                    Err(e) => return self.handle_api_err("媒体库查询失败", e),
-                }
-            }
+            Message::LibraryLoaded(ticket, res) => return self.apply_library(ticket, res),
 
             // Search
             Message::SearchInputChanged(s) => self.search_input = s,
@@ -2188,6 +2195,8 @@ impl PeekApp {
             }
             Message::ClearCache => {
                 let _ = self.storage.cache_clear(false);
+                self.library.generation = self.library.generation.wrapping_add(1);
+                self.lib_loading = false;
                 self.image_cache.clear_memory();
                 self.image_handles.clear();
                 self.cache_count = self.storage.cache_count().unwrap_or(0);
@@ -2342,6 +2351,7 @@ impl PeekApp {
                 }
             }
             Message::PageScrolled { y, max_y } => {
+                self.library_scrolled(y);
                 self.current_scroll_y = y.max(0.0);
                 self.motion.main_scroll.on_viewport_reported(y, max_y);
                 self.sync_detail_poster();
@@ -2599,6 +2609,7 @@ impl PeekApp {
     }
 
     fn push_page(&mut self, next: Page) {
+        if matches!(self.page, Page::Tab(Tab::Library)) { self.persist_library_browse(); }
         self.motion.queued_hero_step = 0;
         self.motion.hero_turn = None;
         self.hero_hovered = false;
@@ -2607,6 +2618,11 @@ impl PeekApp {
     }
 
     fn reset_home(&mut self) {
+        self.reset_library();
+        self.lib_loading = false;
+        self.lib_items.clear();
+        self.lib_total = 0;
+        self.motion.reveals.clear();
         self.home_generation += 1;
         self.home_loading = false;
         self.daily = DailyPicks::default();
@@ -2623,6 +2639,7 @@ impl PeekApp {
     }
 
     fn load_home_task(&mut self) -> Task<Message> {
+        self.restore_library_browse();
         let Some(sess) = self.session.clone() else {
             return Task::none();
         };
@@ -2809,40 +2826,6 @@ impl PeekApp {
             let (ga, gb) = pal.tab_ambient_pair(0, self.poster_accent);
             self.motion.set_ambient_target(ga, gb);
         }
-    }
-
-    fn load_library_task(&mut self, append: bool) -> Task<Message> {
-        let Some(sess) = self.session.clone() else {
-            return Task::none();
-        };
-        self.lib_loading = true;
-        let start_index = if append { self.lib_items.len() } else { 0 };
-        let year = self.lib_year.trim().parse::<i32>().ok();
-        let search_term = {
-            let t = self.lib_search.trim();
-            if t.is_empty() { None } else { Some(t.to_string()) }
-        };
-        let query = MediaLibraryQuery {
-            parent_id: self.lib_parent_id.clone(),
-            search_term,
-            sort: self.lib_sort,
-            kind_filter: self.lib_kind,
-            status_filter: self.lib_status,
-            year,
-            start_index,
-            limit: 36,
-        };
-        let client = self.client.clone();
-        Task::perform(
-            async move {
-                let page = client
-                    .fetch_items(&sess, &query)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Ok((page.items, page.total_count, append))
-            },
-            Message::LibraryLoaded,
-        )
     }
 
     fn run_search_task(&mut self) -> Task<Message> {
@@ -3229,6 +3212,7 @@ impl PeekApp {
 
     fn subscription(&self) -> Subscription<Message> {
         let geometry = window::events().filter_map(|(_, event)| match event {
+            window::Event::CloseRequested => Some(Message::WindowClose),
             window::Event::Unfocused => Some(Message::WindowUnfocused),
             window::Event::Moved(_) => Some(Message::WindowMoved),
             window::Event::Resized(size) => Some(Message::WindowResized(size)),

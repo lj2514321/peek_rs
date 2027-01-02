@@ -28,6 +28,7 @@ use crate::views::cards::ARTWORK_RADIUS;
 use crate::views::{browse, detail, dock, player, system, truncate_title, ViewState};
 use crate::widgets::controls::{glass_capsule_alpha, keycap, window_rim};
 use crate::widgets::hover_button::hover_btn;
+use crate::widgets::jelly_search::JellySearch;
 use crate::widgets::dialogs::{
     confirm_dialog, context_menu, library_filter_dialog, library_sort_menu, quick_connect_dialog,
     search_dropdown, shortcuts_modal, update_dialog, settings_menu,
@@ -363,6 +364,7 @@ pub fn build_app<'a>(s: ViewState<'a>) -> Element<'a, Message> {
             s.search_loading,
             p,
             m.ui.search.frame(s.search_dropdown_open),
+            m.ui.search.anchor.clone(),
         ));
     }
     if let Some((item, pos)) = s.context_menu.or_else(|| m.ui.context.payload.as_ref().map(|(item, pos)| (item, *pos))) {
@@ -682,29 +684,20 @@ fn build_top_bar<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             .height(Length::Fill)
             .padding(0)
             .on_press(Message::ToggleSearchDropdown)
-            .style(move |_, status| button::Style {
-                background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                    p.tonal_surface
-                } else {
-                    Color::TRANSPARENT
-                })),
-                border: Border {
-                    radius: 20.0.into(),
-                    ..Default::default()
-                },
+            .style(|_, _| button::Style {
+                background: None,
                 ..Default::default()
             })
             .into()
         };
-        glass_capsule_alpha(
-            1,
+        JellySearch::new(
             search_content,
-            Length::Fixed(layout.center_w),
-            40.0,
+            layout.center_w,
             p,
-            0.30,
             top_opacity,
         )
+        .anchor(s.motion.ui.search.anchor.clone())
+        .into()
     };
 
     let drag_bg = mouse_area(Space::new().width(Length::Fill).height(Length::Fixed(40.0)))

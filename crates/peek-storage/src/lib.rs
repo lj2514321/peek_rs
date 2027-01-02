@@ -203,6 +203,14 @@ impl PeekStorage {
         Ok(count.max(0) as usize)
     }
 
+    /// Bound persisted library queries without evicting recommendation records.
+    pub fn prune_library_cache(&self, limit: usize, oldest: &str) -> Result<(), StorageError> {
+        self.conn.execute("DELETE FROM media_cache WHERE cache_key LIKE 'library-v1/%' AND
+            (stored_at < ?1 OR cache_key NOT IN (SELECT cache_key FROM media_cache
+             WHERE cache_key LIKE 'library-v1/%' ORDER BY stored_at DESC LIMIT ?2))", params![oldest, limit as i64])?;
+        Ok(())
+    }
+
     pub fn local_day(&self) -> Result<String, StorageError> {
         Ok(self.conn.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?)
     }
@@ -316,6 +324,19 @@ impl PeekStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_cache_pruning_respects_age_capacity_and_other_cache_namespaces() {
+        let storage = PeekStorage::open_in_memory().unwrap();
+        for (key, at) in [("library-v1/a", "001"), ("library-v1/b", "002"), ("library-v1/c", "003"), ("daily-picks/account", "000")] {
+            storage.cache_put(key, at, "{}").unwrap();
+        }
+        storage.prune_library_cache(1, "002").unwrap();
+        assert!(storage.cache_get("library-v1/a").unwrap().is_none());
+        assert!(storage.cache_get("library-v1/b").unwrap().is_none());
+        assert!(storage.cache_get("library-v1/c").unwrap().is_some());
+        assert!(storage.cache_get("daily-picks/account").unwrap().is_some());
+    }
 
     #[test]
     fn legacy_playback_settings_without_card_width_defaults_cleanly() {

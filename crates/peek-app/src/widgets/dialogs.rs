@@ -12,7 +12,7 @@ use peek_domain::{MediaItem, MediaLibraryKindFilter, MediaLibrarySort, MediaLibr
 
 use crate::icons::{icon, Icon};
 use crate::messages::{Message, SettingsMenu};
-use crate::ui_motion::SurfaceFrame;
+use crate::ui_motion::{SearchAnchor, SurfaceFrame};
 use crate::widgets::motion_surface::MotionSurface;
 use crate::theme::{
     input_style, pill_button_style, primary_cta_style, smoked_panel_style, PeekPalette,
@@ -30,8 +30,8 @@ pub fn search_dropdown<'a>(
     loading: bool,
     p: PeekPalette,
     frame: SurfaceFrame,
+    anchor: SearchAnchor,
 ) -> Element<'a, Message> {
-    let p = p.faded(frame.progress);
     let mut body = column![].spacing(8);
 
     if loading {
@@ -102,8 +102,8 @@ pub fn search_dropdown<'a>(
         .style(move |_| smoked_panel_style(p, RADIUS_CARD));
 
     let panel = MotionSurface::new(iced::widget::opaque(panel))
-        .translate(0.0, -6.0 * (1.0 - frame.progress))
-        .scale(0.985 + 0.015 * frame.progress);
+        .interactive(frame.interactive && frame.progress == 1.0)
+        .genie(frame.progress, anchor);
 
     // The outside-click catcher starts below the top strip, so the top-bar search input stays
     // interactive (caret, selection, focus) while the dropdown is open.

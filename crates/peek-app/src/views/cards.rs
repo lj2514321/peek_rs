@@ -33,6 +33,7 @@ use crate::theme::{
 use crate::views::truncate_for_width;
 use crate::widgets::controls::RealGlassPillProgram;
 use crate::widgets::hover_card::PeekHoverCard;
+use crate::widgets::card_reveal::{CardReveal, RevealBook};
 use crate::widgets::smooth_scroll::{OverscrollTranslate, SmoothScrollArea};
 use iced::widget::shader::Shader;
 
@@ -317,6 +318,7 @@ pub fn section_rail<'a>(
         card_w,
         false,
         false,
+        Some((&motion.reveals, format!("{}/{rail_id}/{}", motion.reveal_scope, item.id))),
     ));
     }
 
@@ -513,7 +515,43 @@ pub fn poster_grid<'a>(
     bulk_mode: bool,
     selected: &'a HashSet<String>,
 ) -> Element<'a, Message> {
+    poster_grid_impl(
+        items, images, motion, hidden_card_id, p, avail_w, target_card_w, bulk_mode, selected, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn library_poster_grid<'a>(
+    items: &'a [MediaItem],
+    images: &'a HashMap<String, Handle>,
+    motion: &'a MotionState,
+    hidden_card_id: Option<&'a str>,
+    p: PeekPalette,
+    avail_w: f32,
+    target_card_w: f32,
+    bulk_mode: bool,
+    selected: &'a HashSet<String>,
+) -> Element<'a, Message> {
+    poster_grid_impl(
+        items, images, motion, hidden_card_id, p, avail_w, target_card_w, bulk_mode, selected, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn poster_grid_impl<'a>(
+    items: &'a [MediaItem],
+    images: &'a HashMap<String, Handle>,
+    motion: &'a MotionState,
+    hidden_card_id: Option<&'a str>,
+    p: PeekPalette,
+    avail_w: f32,
+    target_card_w: f32,
+    bulk_mode: bool,
+    selected: &'a HashSet<String>,
+    curved: bool,
+) -> Element<'a, Message> {
     let layout = GridLayout::compute(avail_w, target_card_w);
+    let curve = crate::widgets::library_curve::Viewport::default();
     let mut rows = column![]
         .spacing(layout.gap_y)
         .width(Length::Fixed(layout.row_width()));
@@ -533,11 +571,21 @@ pub fn poster_grid<'a>(
                 layout.card_w,
                 bulk_mode,
                 selected.contains(&item.id),
+                Some((&motion.reveals, format!("{}/grid/{}", motion.reveal_scope, item.id))),
             ));
         }
-        rows = rows.push(r);
+        rows = if curved {
+            rows.push(curve.row(layout.gap_x, r))
+        } else {
+            rows.push(r)
+        };
     }
-    container(rows).center_x(Length::Fill).into()
+    let content = container(rows).center_x(Length::Fill);
+    if curved {
+        curve.grid(content)
+    } else {
+        content.into()
+    }
 }
 
 #[cfg(test)]
@@ -571,6 +619,7 @@ pub fn poster_card<'a>(
         card_w,
         bulk_mode,
         is_selected,
+        None,
     )
 }
 
@@ -588,6 +637,7 @@ pub fn poster_card_with_motion<'a>(
     card_w: f32,
     bulk_mode: bool,
     is_selected: bool,
+    reveal: Option<(&RevealBook, String)>,
 ) -> Element<'a, Message> {
     let poster_h = if item.kind == MediaItemKind::Person {
         card_w
@@ -630,12 +680,15 @@ pub fn poster_card_with_motion<'a>(
     } else if let Some(uri) = &item.image_uri {
         let key = cache_key_for_url(uri);
         if let Some(handle) = images.get(&key) {
-            image(handle.clone())
+            let artwork = image(handle.clone())
                 .width(Length::Fixed(card_w))
                 .height(Length::Fixed(poster_h))
                 .content_fit(ContentFit::Cover)
-                .border_radius(ARTWORK_RADIUS)
-                .into()
+                .border_radius(ARTWORK_RADIUS);
+            if let Some((book, scope)) = &reveal {
+                stack![placeholder_box(card_w, poster_h, &item.name, p),
+                    CardReveal::new(book, format!("cover/{scope}/{key}"), artwork).cover()].into()
+            } else { artwork.into() }
         } else {
             placeholder_box(card_w, poster_h, &item.name, p)
         }
@@ -901,11 +954,12 @@ pub fn poster_card_with_motion<'a>(
     let id_enter = item.id.clone();
     let item_ctx = item.clone();
     let inner = PeekHoverCard::new(card_scale, item.id.clone(), stack![base_card, quick_play_layer]);
-    mouse_area(inner)
+    let card = mouse_area(inner)
         .on_enter(Message::CardHovered(Some(id_enter)))
         .on_exit(Message::CardHovered(None))
-        .on_right_press(Message::OpenContextMenu(item_ctx))
-        .into()
+        .on_right_press(Message::OpenContextMenu(item_ctx));
+    if let Some((book, key)) = reveal { CardReveal::new(book, key, card).into() }
+    else { card.into() }
 }
 
 fn card_artwork_bounds(layout: Layout<'_>) -> Option<Rectangle> {

@@ -64,7 +64,7 @@ jobs:
           $version = if ($tag -match '^v(?<ver>\d+\.\d+\.\d+(?:\.\d+)?)$') {
             $Matches.ver
           } else {
-            '0.1.6'
+            '0.1.7'
           }
 
           "TAG_NAME=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

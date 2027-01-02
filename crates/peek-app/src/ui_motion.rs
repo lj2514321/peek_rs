@@ -8,6 +8,9 @@ use peek_domain::MediaItem;
 
 use crate::messages::{SettingsMenu, SettingsSection};
 
+mod search;
+pub use search::{SearchAnchor, SearchPresence};
+
 pub const MICRO: f32 = 0.15;
 pub const ENTER: f32 = 0.20;
 pub const EXIT: f32 = 0.14;
@@ -230,7 +233,7 @@ pub struct UiMotion {
     pub updates_advanced: Tween,
     pub compact_dock: Tween,
     pub auto_check: Tween,
-    pub search: Presence<()>,
+    pub search: SearchPresence,
     pub shortcuts: Presence<()>,
     pub context: Presence<(MediaItem, [f32; 2])>,
     pub confirm: Presence<(String, String)>,
@@ -261,7 +264,7 @@ impl UiMotion {
             updates_advanced: Tween::new(0.0),
             compact_dock: Tween::new(if compact { 1.0 } else { 0.0 }),
             auto_check: Tween::new(if auto_check { 1.0 } else { 0.0 }),
-            search: Presence::default(),
+            search: SearchPresence::default(),
             shortcuts: Presence::default(),
             context: Presence::default(),
             confirm: Presence::default(),
@@ -289,13 +292,13 @@ impl UiMotion {
 
     pub fn active(&self) -> bool {
         self.section.opacity.active()
+            || self.search.active()
             || self.nav.iter().any(Tween::active)
             || [
                 &self.storage_advanced,
                 &self.updates_advanced,
                 &self.compact_dock,
                 &self.auto_check,
-                &self.search.tween,
                 &self.shortcuts.tween,
                 &self.context.tween,
                 &self.confirm.tween,

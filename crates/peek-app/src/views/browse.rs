@@ -18,8 +18,8 @@ use crate::theme::{
     RADIUS_CARD,
 };
 use crate::views::cards::{
-    card_size_control, empty_state_medallion, poster_grid, section_rail, skeleton_home_view,
-    skeleton_poster_grid,
+    card_size_control, empty_state_medallion, library_poster_grid, poster_grid, section_rail,
+    skeleton_home_view, skeleton_poster_grid,
 };
 use crate::views::{truncate_for_width, ViewState};
 use crate::widgets::controls::{meta_pill, page_header};
@@ -459,11 +459,12 @@ pub fn build_library_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
     .width(Length::Fill)
     .style(move |_| panel_style(p, RADIUS_CARD));
 
-    let sub = if filter_count > 0 {
+    let mut sub = if filter_count > 0 {
         format!("共 {} 项 · 已启用 {} 项筛选", s.lib_total, filter_count)
     } else {
         format!("共 {} 项", s.lib_total)
     };
+    if s.lib_loading && !s.lib_items.is_empty() { sub.push_str(" · 正在同步"); }
     let clear_btn: Option<Element<'a, Message>> = if filter_count > 0 {
         Some(
             button(text("清除筛选").size(12))
@@ -515,7 +516,7 @@ pub fn build_library_page<'a>(s: &ViewState<'a>) -> Element<'a, Message> {
             .style(move |_| panel_style(p, RADIUS_CARD)),
         );
     } else {
-        col = col.push(poster_grid(
+        col = col.push(library_poster_grid(
             s.lib_items,
             s.images,
             s.motion,

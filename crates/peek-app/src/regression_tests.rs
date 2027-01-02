@@ -90,6 +90,72 @@ fn saved(app: &PeekApp) -> Vec<String> {
     app.storage.daily_picks(&profile).unwrap().unwrap().1
 }
 
+fn library_ticket(app: &PeekApp, append: bool) -> crate::library_cache::Ticket {
+    crate::library_cache::Ticket { generation: app.library.generation, key: app.library.key.clone(),
+        start: if append { app.lib_items.len() } else { 0 }, append }
+}
+
+#[test]
+fn library_cache_restores_browse_revalidates_and_keeps_cached_items_on_error() {
+    let dir = TestDir::new("library-cache");
+    {
+        let mut a = app(&dir);
+        a.restore_library_browse();
+        a.lib_search = "archive".into();
+        a.lib_year = "2024".into();
+        a.lib_sort = MediaLibrarySort::DateCreatedDesc;
+        a.page = Page::Tab(Tab::Library);
+        let _ = a.load_library_task(false);
+        let ticket = library_ticket(&a, false);
+        let _ = a.update(Message::LibraryLoaded(ticket, Ok((vec![item("one"), item("two")], 80))));
+        a.library_scrolled(415.0);
+        a.persist_library_browse();
+    }
+    let mut a = app(&dir);
+    a.restore_library_browse();
+    assert_eq!(a.lib_search, "archive");
+    assert_eq!(a.lib_year, "2024");
+    assert_eq!(a.lib_sort, MediaLibrarySort::DateCreatedDesc);
+    assert_eq!(a.library.scroll, 415.0);
+    a.page = Page::Tab(Tab::Library);
+    let _ = a.load_library_task(false);
+    assert!(a.lib_loading);
+    assert_eq!(a.lib_items[0].id, "one");
+    assert_eq!(a.current_scroll_y, 415.0);
+    // A short skeleton viewport report must not erase the restore target.
+    a.library_scrolled(0.0);
+    assert_eq!(a.library.scroll, 415.0);
+    let ticket = library_ticket(&a, false);
+    let _ = a.update(Message::LibraryLoaded(ticket, Err("offline".into())));
+    assert!(!a.lib_loading);
+    assert_eq!(a.lib_items.len(), 2);
+}
+
+#[test]
+fn library_rejects_stale_queries_deduplicates_pages_and_isolates_accounts() {
+    let dir = TestDir::new("library-requests");
+    let mut a = app(&dir);
+    let _ = a.load_library_task(false);
+    let stale = library_ticket(&a, false);
+    a.lib_search = "new query".into();
+    let _ = a.load_library_task(false);
+    let _ = a.update(Message::LibraryLoaded(stale, Ok((vec![item("stale")], 1))));
+    assert!(a.lib_items.is_empty());
+    assert!(a.lib_loading);
+    let ticket = library_ticket(&a, false);
+    let _ = a.update(Message::LibraryLoaded(ticket, Ok((vec![item("one")], 3))));
+    let _ = a.load_library_task(true);
+    let ticket = library_ticket(&a, true);
+    let _ = a.update(Message::LibraryLoaded(ticket, Ok((vec![item("one"), item("two")], 3))));
+    assert_eq!(a.lib_items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    let previous_scope = a.library.scope.clone();
+    a.session.as_mut().unwrap().user_id = "other-user".into();
+    let _ = a.load_library_task(false);
+    assert_ne!(a.library.scope, previous_scope);
+    assert!(a.lib_items.is_empty());
+    assert!(a.lib_search.is_empty());
+}
+
 #[test]
 fn shuffle_waits_only_for_visible_posters_then_commits_and_animates_once() {
     let dir = TestDir::new("shuffle");

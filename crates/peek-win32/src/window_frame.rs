@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, HRGN, SetWindowRgn};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, IsWindowArranged, IsZoomed,
+    GetWindowRect, IsIconic, IsWindowArranged, IsZoomed, ShowWindow, SW_HIDE,
 };
 use windows::core::{Error, Result};
 
@@ -47,6 +47,12 @@ impl WindowFrame {
 
     pub fn is_rounded(&self) -> bool {
         self.applied.is_some()
+    }
+
+    /// Hide synchronously before any swapchain / libmpv teardown can expose
+    /// the unpainted native window. Must run on the window thread.
+    pub fn hide_for_exit(&self) {
+        unsafe { let _ = ShowWindow(HWND(self.hwnd as _), SW_HIDE); }
     }
 
     /// Run on the window thread. SetWindowRgn itself emits position changes,

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PEeK · 搜索框果冻动效小样</title>
+  <style>
+    :root { color-scheme: light; font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif; color: #282d32; background: #e7e3dc; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; padding: 64px 24px; background: radial-gradient(ellipse at 15% 0%, #d3ded3, transparent 55%), radial-gradient(ellipse at 100% 80%, #e6d7c5, transparent 60%), #e7e3dc; }
+    main { width: min(860px, 100%); margin: auto; }
+    .eyebrow { color: #6a7e71; font-size: 12px; font-weight: 650; letter-spacing: 2px; }
+    h1 { margin: 14px 0 12px; font-size: clamp(24px, 4vw, 34px); font-weight: 650; letter-spacing: -.7px; }
+    .intro { margin: 0 0 30px; color: #676e69; line-height: 1.8; font-size: 14px; }
+    article { margin: 18px 0; border: 1px solid #ffffff90; border-radius: 24px; background: #f8f7f170; overflow: hidden; }
+    .caption { padding: 22px 26px 0; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+    h2 { margin: 0; font-size: 16px; font-weight: 600; }
+    .badge { font-size: 11px; color: #566a5d; padding: 4px 9px; border-radius: 20px; background: #6a7e7112; }
+    .caption p { width: 100%; margin: 0; color: #757b76; font-size: 12px; line-height: 1.7; }
+    .stage { height: 152px; display: grid; place-items: center; padding: 36px; }
+    .search { width: min(380px, 100%); height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 14px; position: relative; cursor: text; }
+    .shell { position: absolute; inset: 0; pointer-events: none; border-radius: 22px; background: linear-gradient(150deg, #ffffff82, #efece680); box-shadow: inset 0 1px 0 #ffffffcc, inset 0 -1px 0 #777e7326; transform-origin: center; will-change: transform; }
+    .shell::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 1px solid #ffffff75; }
+    .search > :not(.shell) { position: relative; }
+    .search svg { width: 15px; height: 15px; flex: none; color: #737d73; }
+    input { min-width: 0; width: 100%; outline: none; border: none; background: transparent; font: inherit; font-size: 12px; color: #343f36; padding: 8px 0; }
+    input::placeholder { color: #7c837a; }
+    kbd { flex: none; border: 1px solid #69776c20; border-radius: 5px; padding: 2px 5px; color: #7c837a; font-family: inherit; font-size: 10px; pointer-events: none; }
+    .footer { padding: 0 26px 20px; display: flex; align-items: center; justify-content: space-between; color: #778075; font-size: 11px; }
+    button { border: 1px solid #6a7e7130; background: #ffffff60; border-radius: 20px; padding: 7px 12px; color: #566a5d; cursor: pointer; font: inherit; font-size: 11px; }
+    button:hover { background: #ffffffb0; }
+    .note { margin-top: 23px; color: #7a8078; font-size: 12px; line-height: 1.9; }
+    @media (max-width: 520px) { body { padding: 32px 16px; } .stage { padding: 30px; } .caption { padding: 20px 20px 0; } .footer { padding: 0 20px 18px; } kbd { display: none; } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">PEeK / MOTION STUDY</div>
+    <h1>搜索框，软软地回应一下。</h1>
+    <p class="intro">已选定：外壳拉伸鼓起，慢慢晃两下，约 600–800 毫秒收稳；文字与图标保持稳定。点击后保持较大的聚焦尺寸，点空白或按 Esc 恢复。</p>
+    <article data-kind="moderate">
+      <div class="caption"><h2>A · 中等偏小的变化</h2><span class="badge">推荐</span><p>悬浮时轻轻鼓起，点击后明显加大，回弹有两次柔软余韵。</p></div>
+      <div class="stage"><div class="search"><div class="shell" aria-hidden="true"></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input aria-label="方案 A 搜索框" placeholder="搜索影片、剧集或演员…"><kbd>Ctrl+F</kbd></div></div>
+      <div class="footer"><span class="status">静止</span><button type="button">播放完整动作</button></div>
+    </article>
+    <article data-kind="expressive">
+      <div class="caption"><h2>B · 再明显一档</h2><p>相同的果冻节奏，悬浮和点击都更饱满、更容易察觉。</p></div>
+      <div class="stage"><div class="search"><div class="shell" aria-hidden="true"></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input aria-label="方案 B 搜索框" placeholder="搜索影片、剧集或演员…"><kbd>Ctrl+F</kbd></div></div>
+      <div class="footer"><span class="status">静止</span><button type="button">播放完整动作</button></div>
+    </article>
+    <p class="note">只比较变化幅度，其余行为均按已选方案呈现。快速移入、移出或点击时，动作连续衔接。实际客户端会保留现有玻璃材质。</p>
+  </main>
+  <script>
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const controls = [];
+    for (const article of document.querySelectorAll("article")) {
+      const surface = article.querySelector(".search");
+      const shell = surface.querySelector(".shell");
+      const input = surface.querySelector("input");
+      const label = article.querySelector(".status");
+      const expressive = article.dataset.kind === "expressive";
+      const state = { hover: false, focus: false, override: null, x: 1, y: 1, vx: 0, vy: 0, frame: 0, last: 0, timers: [] };
+      function target() {
+        const mode = state.override ?? (state.focus ? 2 : state.hover ? 1 : 0);
+        label.textContent = ["静止", "悬浮 · 轻柔鼓起", "聚焦 · 保持较大尺寸"][mode];
+        const xy = expressive ? [[1, 1], [1.030, 1.100], [1.060, 1.200]][mode] : [[1, 1], [1.020, 1.065], [1.040, 1.130]][mode];
+        return { x: xy[0], y: xy[1] };
+      }
+      function render() { shell.style.transform = "scale(" + state.x + ", " + state.y + ")"; }
+      function tick(now) {
+        const dt = state.last ? Math.min((now - state.last) / 1000, .05) : 1 / 60;
+        state.last = now;
+        const t = target();
+        const steps = Math.max(2, Math.ceil(dt * 240));
+        const sub = dt / steps;
+        for (let i = 0; i < steps; i++) {
+          const ox = 22;
+          const oy = 26;
+          const damping = .34;
+          state.vx += (-ox * ox * (state.x - t.x) - 2 * damping * ox * state.vx) * sub;
+          state.vy += (-oy * oy * (state.y - t.y) - 2 * damping * oy * state.vy) * sub;
+          state.x += state.vx * sub;
+          state.y += state.vy * sub;
+        }
+        render();
+        if (Math.abs(state.x - t.x) + Math.abs(state.y - t.y) + Math.abs(state.vx) + Math.abs(state.vy) > .0005) {
+          state.frame = requestAnimationFrame(tick);
+        } else {
+          state.x = t.x; state.y = t.y; state.vx = state.vy = 0;
+          state.frame = 0; state.last = 0; render();
+        }
+      }
+      function update() {
+        if (reduced.matches) { const t = target(); state.x = t.x; state.y = t.y; state.vx = state.vy = 0; render(); return; }
+        if (!state.frame) state.frame = requestAnimationFrame(tick);
+      }
+      function cancelReplay() { state.timers.forEach(clearTimeout); state.timers = []; state.override = null; }
+      surface.addEventListener("pointerenter", () => { cancelReplay(); state.hover = true; update(); });
+      surface.addEventListener("pointerleave", () => { state.hover = false; update(); });
+      surface.addEventListener("pointerdown", () => { cancelReplay(); input.focus(); });
+      input.addEventListener("focus", () => { state.focus = true; update(); });
+      input.addEventListener("blur", () => { state.focus = false; update(); });
+      input.addEventListener("keydown", event => { if (event.key === "Escape") input.blur(); });
+      article.querySelector("button").addEventListener("click", () => {
+        cancelReplay(); state.override = 1; update();
+        state.timers.push(setTimeout(() => { state.override = 2; update(); }, 1000));
+        state.timers.push(setTimeout(() => { state.override = 0; update(); }, 2200));
+        state.timers.push(setTimeout(() => { state.override = null; update(); }, 3400));
+      });
+      controls.push({ surface, input });
+    }
+    document.addEventListener("pointerdown", event => {
+      for (const { surface, input } of controls) if (!surface.contains(event.target)) input.blur();
+    });
+  </script>
+</body>
+</html>

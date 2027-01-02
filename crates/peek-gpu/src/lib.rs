@@ -13,6 +13,9 @@ use iced::widget::shader::{self, Viewport};
 use iced::{Rectangle, Size};
 
 pub mod posters;
+pub mod content_opacity;
+pub mod search_genie;
+pub mod library_curve;
 
 pub const LIQUID_GLASS_WGSL: &str = include_str!("../../../assets/shaders/liquid_glass.wgsl");
 pub const LIQUID_DOCK_REFRACT_WGSL: &str =
@@ -2485,6 +2488,9 @@ mod tests {
             ("liquid_dock_refract.wgsl", LIQUID_DOCK_REFRACT_WGSL),
             ("liquid_dome_transition.wgsl", LIQUID_DOME_TRANSITION_WGSL),
             ("blit.wgsl", BLIT_WGSL),
+            ("search_genie.wgsl", search_genie::WGSL),
+            ("content_opacity.wgsl", content_opacity::WGSL),
+            ("library_curve.wgsl", library_curve::WGSL),
             ("ambient_backdrop.wgsl", AMBIENT_BACKDROP_WGSL),
             ("detail_backdrop.wgsl", DETAIL_BACKDROP_WGSL),
             ("loading_spinner.wgsl", LOADING_SPINNER_WGSL),

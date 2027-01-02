@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>PEeK · 球面媒体库动效</title>
+<style>
+:root{--page:#dfe2db;--surface:#efeee8;--canvas:#e8e8df;--ink:#303b35;--muted:#778078;--accent:#637e6c;--accent-ink:#f8faf6;--line:#344c3918;--glass:#fbfcf58c;--track:#51645222;--shadow:#394b351f;--font:'Segoe UI Variable Text','Microsoft YaHei UI',sans-serif;--display:'Segoe UI Variable Display','Microsoft YaHei UI',sans-serif;--mono:'Cascadia Mono',Consolas,monospace}
+[data-theme=dark]{color-scheme:dark;--page:#1a1f24;--surface:#252b31;--canvas:#242a2f;--ink:#f0eee6;--muted:#a2a8a4;--accent:#d8bfa0;--accent-ink:#2c2e29;--line:#e3e5da18;--glass:#343c409c;--track:#d4c9b92b;--shadow:#080c1450}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font-family:var(--font);font-size:13px;-webkit-font-smoothing:antialiased}button,input{font:inherit}button{color:inherit;cursor:pointer;touch-action:manipulation}button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:5px}button:disabled{cursor:default;opacity:.5}button svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}.studio{max-width:1560px;margin:auto;padding:28px 30px 22px}.masthead{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:22px}.wordmark{font-family:var(--display);font-size:21px;font-weight:650;letter-spacing:-1.2px}.wordmark span{color:var(--accent)}.title-group{display:flex;align-items:center;gap:24px}.title-copy{border-left:1px solid var(--line);padding-left:24px}.title-copy h1{font-family:var(--display);font-size:22px;font-weight:600;letter-spacing:.02em;margin:0 0 5px}.title-copy p{color:var(--muted);margin:0;line-height:1.65}.quiet-button{border:1px solid var(--line);background:transparent;border-radius:30px;padding:10px 15px;display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap}.quiet-button:hover{background:var(--glass)}.layout{display:grid;grid-template-columns:minmax(0,1fr) 226px;gap:25px;align-items:start}.app{border-radius:28px;background:var(--canvas);height:clamp(570px,calc(100dvh - 148px),1000px);min-width:0;overflow:hidden;box-shadow:0 18px 60px -14px var(--shadow),0 1px 0 #ffffff52 inset;position:relative;isolation:isolate}.chrome{height:78px;padding:0 27px;display:flex;align-items:center;gap:14px;position:relative;z-index:4;background:var(--canvas)}.back{height:32px;width:32px;border:1px solid var(--line);border-radius:50%;display:grid;place-items:center;flex:none}.back svg{width:14px;height:14px;fill:none;stroke:var(--muted);stroke-width:1.5}.library-name{font-size:15px;font-weight:600;white-space:nowrap}.search{position:absolute;left:50%;transform:translateX(-50%);width:clamp(180px,32%,340px);height:39px;display:flex;gap:10px;align-items:center;padding:0 16px;border-radius:24px;background:var(--glass);color:var(--muted);font-size:12px;box-shadow:0 1px 0 #ffffff55 inset}.search svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6}.window-marks{margin-left:auto;display:flex;gap:8px}.window-marks i{width:7px;height:7px;display:block;border-radius:50%;background:var(--muted);opacity:.28}.gallery-bar{height:50px;display:flex;justify-content:space-between;align-items:center;padding:0 34px;position:relative;z-index:3}.collection{display:flex;align-items:baseline;gap:10px}.collection strong{font-size:18px;font-weight:600;letter-spacing:.03em}.collection small{color:var(--muted);font-family:var(--mono);font-size:10px}.sort{color:var(--muted);font-size:11px;display:flex;align-items:center;gap:8px}.sort svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.5}.gallery-stage{position:absolute;left:0;right:0;top:128px;bottom:0;overflow:hidden}.scroll-viewport{height:100%;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--track) transparent;position:relative;z-index:2;outline-offset:-5px!important;touch-action:pan-y}.scroll-space{width:100%;pointer-events:none}.media-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}.edge-shade{position:absolute;top:-1px;left:0;right:12px;height:40px;background:linear-gradient(var(--canvas),transparent);z-index:3;pointer-events:none}.lip{position:absolute;left:27%;right:27%;top:-6px;height:7px;border-radius:50%;box-shadow:0 6px 16px var(--shadow);z-index:4;pointer-events:none;opacity:.65}.dock{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);height:48px;border-radius:30px;display:flex;align-items:center;padding:5px 7px;gap:4px;background:var(--glass);box-shadow:0 6px 30px var(--shadow),0 1px 0 #ffffff55 inset;backdrop-filter:blur(24px);z-index:5;pointer-events:none}.dock-item{height:36px;padding:0 15px;display:flex;align-items:center;gap:7px;border-radius:23px;color:var(--muted);font-size:11px;white-space:nowrap}.dock-item.active{background:var(--accent);color:var(--accent-ink)}.dock svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.scroll-cue{position:absolute;bottom:26px;right:24px;font-size:10px;letter-spacing:.02em;color:var(--muted);pointer-events:none;z-index:4}.controls{padding-top:20px}.control-heading{display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:13px;font-weight:600}.live-dot{width:5px;height:5px;border-radius:50%;background:var(--accent)}.control-intro{font-size:12px;color:var(--muted);line-height:1.9;margin:0 0 29px}.slider-group{margin-bottom:26px}.slider-label{display:flex;justify-content:space-between;align-items:center;margin-bottom:13px;font-size:12px}.slider-label output{font:10px var(--mono);color:var(--muted)}input[type=range]{width:100%;height:4px;display:block;margin:0;appearance:none;background:var(--track);border-radius:3px;accent-color:var(--accent);cursor:pointer}input[type=range]::-webkit-slider-thumb{appearance:none;width:13px;height:13px;background:var(--accent);border:3px solid var(--surface);border-radius:50%;box-shadow:0 1px 5px var(--shadow)}input[type=range]::-moz-range-thumb{width:8px;height:8px;background:var(--accent);border:3px solid var(--surface);border-radius:50%}.slider-help{font-size:11px;color:var(--muted);line-height:1.65;margin:10px 0 0}.button-stack{display:grid;gap:10px;margin:30px 0 20px}.main-button{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:42px;border:0;border-radius:24px;background:var(--accent);color:var(--accent-ink);font-weight:600;font-size:12px}.main-button:hover{filter:brightness(1.06)}.compare-button{width:100%;height:40px;font-size:12px}.compare-button[aria-pressed=true]{background:var(--glass);border-color:var(--accent)}.preset-line{display:flex;justify-content:center;gap:18px;margin-bottom:27px}.text-button{border:0;padding:2px;background:transparent;font-size:11px;color:var(--muted)}.text-button:hover{color:var(--ink)}.motion-note{border-top:1px solid var(--line);padding-top:20px;margin-top:20px;font-size:11px;color:var(--muted);line-height:1.9}.motion-note strong{display:block;font-size:12px;font-weight:500;color:var(--ink);margin-bottom:5px}.status{min-height:41px;font-size:11px;line-height:1.8;color:var(--muted);margin:0}.footer{display:flex;justify-content:space-between;gap:20px;margin-top:16px;color:var(--muted);font-size:10px;line-height:1.6}.footer kbd{font:10px var(--mono);background:var(--glass);padding:2px 5px;border-radius:4px;margin:0 3px}.footer-right{font-family:var(--mono);font-size:9px;letter-spacing:.03em}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.fallback{position:absolute;inset:0;display:none;overflow:auto;padding:40px;grid-template-columns:repeat(4,minmax(0,1fr));gap:25px}.fallback img{width:100%;border-radius:12px;display:block}.fallback h3{font-size:13px;margin:9px 0 3px}.fallback p{margin:0;color:var(--muted);font-size:11px}.no-webgl .fallback{display:grid}.no-webgl .scroll-viewport,.no-webgl .media-canvas{display:none}
+@media(min-width:1500px){.layout{grid-template-columns:minmax(0,1fr) 240px;gap:32px}.controls{padding-top:28px}.chrome{padding:0 34px}}
+@media(max-width:1000px){.studio{padding:22px 22px 18px}.layout{grid-template-columns:minmax(0,1fr) 194px;gap:20px}.library-name{font-size:13px}.search{width:180px}.chrome{padding:0 20px}.gallery-bar{padding:0 26px}.scroll-cue{display:none}.dock-item{padding:0 13px}.title-copy p{font-size:12px}}
+@media(max-width:760px){.studio{padding:18px 14px}.masthead{gap:10px;margin-bottom:18px}.title-group{gap:13px}.title-copy{padding-left:13px}.title-copy h1{font-size:18px}.title-copy p{max-width:220px;font-size:11px}.wordmark{font-size:18px}.theme-label{display:none}.quiet-button{padding:10px}.layout{display:flex;flex-direction:column;gap:15px}.app{width:100%;height:calc(100dvh - 145px);min-height:510px;max-height:850px;border-radius:23px}.controls{width:100%;padding:7px 9px 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 20px}.control-heading{grid-column:1/-1;margin-bottom:20px}.control-intro,.slider-help,.motion-note{display:none}.slider-group{margin-bottom:22px}.button-stack{margin:0;grid-column:1/3;display:flex}.button-stack>*{flex:1}.preset-line{margin:0;align-items:center;gap:12px}.status{grid-column:1/-1;min-height:25px;margin-top:12px}.footer{font-size:9px;margin-top:10px}.footer-right{display:none}.chrome{height:68px;padding:0 20px}.gallery-bar{height:46px;padding:0 24px}.gallery-stage{top:114px}.library-name{font-size:13px}.search{position:static;transform:none;margin-left:auto;width:145px;height:34px;padding:0 12px;font-size:10px}.window-marks{display:none}.back{width:27px;height:27px}.dock{height:45px;bottom:17px}.dock-item{height:34px;padding:0 13px;font-size:10px}.dock-item:not(.active) span{display:none}.collection strong{font-size:17px}.sort{font-size:10px}.fallback{grid-template-columns:repeat(2,minmax(0,1fr));padding:24px;gap:20px}}
+@media(max-width:400px){.chrome{gap:8px;padding:0 16px}.search{width:128px}.controls{gap:0 14px}.preset-line{gap:8px}.text-button{font-size:10px}.main-button,.compare-button{font-size:11px}.title-copy p{max-width:187px}.slider-label{font-size:11px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+.app{height:clamp(570px,calc(100dvh - 168px),1000px)}
+@media(max-width:760px){.app{height:calc(100dvh - 145px)}.button-stack{grid-column:1/-1}.preset-line{grid-column:1/-1;margin:14px 0 0}}
+</style>
+</head>
+<body>
+<main class="studio">
+<header class="masthead">
+<div class="title-group"><div class="wordmark" aria-label="PEeK">PE<span>e</span>K</div><div class="title-copy"><h1>球面媒体库</h1><p>微曲面纵深，向上收拢消失。</p></div></div>
+<button class="quiet-button" id="theme" aria-label="切换为深色" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.2A8.4 8.4 0 0 1 9.8 4 8.4 8.4 0 1 0 20 14.2Z"/></svg><span class="theme-label">切换深色</span></button>
+</header>
+<div class="layout">
+<section class="app" aria-label="PEeK 媒体库动效预览">
+<div class="chrome" aria-hidden="true"><div class="back"><svg viewBox="0 0 20 20"><path d="m12 5-5 5 5 5"/></svg></div><span class="library-name">我的媒体库</span><div class="search"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>搜索媒体库<span style="margin-left:auto;opacity:.6">⌘ K</span></div><div class="window-marks"><i></i><i></i><i></i></div></div>
+<div class="gallery-bar"><div class="collection"><strong>所有影片</strong><small>42</small></div><span class="sort">最近添加<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10m-4-4 4 4 4-4"/></svg></span></div>
+<div class="gallery-stage" id="stage">
+<canvas class="media-canvas" id="canvas" role="img" aria-label="原创示意海报组成的球面媒体墙；顶部卡片随滚动收窄、拉伸并被吸走。"></canvas>
+<div class="scroll-viewport" id="viewport" tabindex="0" role="region" aria-label="可滚动媒体墙，使用滚轮、触控板或方向键浏览" aria-describedby="gallery-help"><div class="scroll-space" id="scroll-space"></div></div>
+<div class="edge-shade"></div><div class="lip"></div><div class="fallback" id="fallback"></div>
+</div>
+<div class="dock" aria-hidden="true"><div class="dock-item"><svg viewBox="0 0 20 20"><path d="m3 9 7-6 7 6v8h-5v-5H8v5H3Z"/></svg><span>首页</span></div><div class="dock-item active"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="5" height="6" rx="1"/><rect x="12" y="3" width="5" height="6" rx="1"/><rect x="3" y="12" width="5" height="5" rx="1"/><rect x="12" y="12" width="5" height="5" rx="1"/></svg><span>媒体库</span></div><div class="dock-item"><svg viewBox="0 0 20 20"><path d="M10 17S2 12 2 7.5a4 4 0 0 1 8-1 4 4 0 0 1 8 1C18 12 10 17 10 17Z"/></svg><span>收藏</span></div></div>
+<span class="scroll-cue" id="visible-count">向下滚动 ↓</span>
+</section>
+<aside class="controls" aria-label="动效设置">
+<h2 class="control-heading"><span class="live-dot"></span>滚动手感</h2>
+<p class="control-intro">中央稍近，两侧向后弯。<br>接近上沿时，卡片被轻轻牵走。</p>
+<div class="slider-group"><label class="slider-label" for="curve">球面弧度<output id="curve-value" for="curve">58%</output></label><input id="curve" type="range" min="0" max="100" value="58"><p class="slider-help">从平面到环抱视野的曲面。</p></div>
+<div class="slider-group"><label class="slider-label" for="suction">顶部吸附<output id="suction-value" for="suction">68%</output></label><input id="suction" type="range" min="0" max="100" value="68"><p class="slider-help">上缘先收窄，整张随后卷出。</p></div>
+<div class="slider-group"><label class="slider-label" for="zone">开始牵引的位置<output id="zone-value" for="zone">140 px</output></label><input id="zone" type="range" min="70" max="230" value="140" step="5"><p class="slider-help">离上边缘多远时开始舒展变形。</p></div>
+<div class="button-stack"><button class="main-button" id="play" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 8 6-8 6Z"/></svg><span>播放滚动演示</span></button><button class="quiet-button compare-button" id="compare" aria-pressed="false">切换平面对比</button></div>
+<div class="preset-line"><button class="text-button" id="reset">恢复默认</button><button class="text-button" id="strong">效果再明显些 ↗</button></div>
+<p class="status" id="status" role="status" aria-live="polite">滚动媒体墙，或播放一段往返演示。</p>
+<div class="motion-note" id="gallery-help"><strong>试着反向滚动</strong>收拢的卡片会沿原路径舒展开。<br>中间区域保持清晰，变形集中在上沿。</div>
+</aside>
+</div>
+<footer class="footer"><span>交互动效 demo · 原创示意海报 · <kbd>D</kbd> 平面对比</span><span class="footer-right" id="mode-label">SPHERICAL / SCROLL TO EXPLORE</span></footer>
+<ol class="sr-only" id="media-list" aria-label="示意媒体列表"></ol>
+</main>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const canvas=$('canvas'),viewport=$('viewport'),stage=$('stage');
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+const names=['山间','潮汐','原野','回声','沙洲','微光','远行','晨雾','海岸','山影','长夏','星野','风起','静水','绿洲','日落','云端','归途','浮岛','雨季','南风','冬日','林深','白昼','渡口','旷野','晴川','浅湾','星河','松间','晚霞','秋水','雪线','月升','无垠','候鸟','蓝调','树影','雾岚','山海','光阴','彼岸'];
+const palettes=[['#9baf9c','#e5d9b3','#3e635b'],['#89a8b6','#e0dcca','#385a70'],['#c4a58b','#eee0bb','#846851'],['#9d9bad','#e1ced1','#5e607e'],['#b2b38b','#eee0b7','#76816a'],['#8faaa2','#e1e4cf','#456f66'],['#b2a291','#f0d7b4','#746958']];
+const state={ready:false,available:false,flat:false,playing:false,width:0,height:0,columns:0,cardWidth:0,cardHeight:0,rowStep:0,margin:0,scroll:0,frames:0,drawn:0,renderError:null};
+let gl,program,texture,buffer,indexBuffer,locations,count,animation=0,lastTime=0,auto=null,textureGeneration=0;
+const values={curve:58,suction:68,zone:140};
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const smooth=x=>{x=clamp(x,0,1);return x*x*(3-2*x);};
+const rowTop=i=>66+Math.floor(i/state.columns)*state.rowStep;
+function artwork(index){
+ const [sky,glow,land]=palettes[index%palettes.length],name=names[index];
+ let accents='';
+ if(index%3===0)accents='<path d="M160 370 168 170 173 370M118 370 124 227 130 370M195 370 201 217 209 370" fill="'+land+'" opacity=".55"/><path d="m168 180-32 85h65ZM124 232l-23 62h48ZM201 225l-22 61h46Z" fill="'+land+'" opacity=".62"/>';
+ else if(index%3===1)accents='<path d="M-10 262q72-16 135 1t145-3M-10 280q92-12 165 3t115-2M-10 306q52-12 116-2t164-4" stroke="'+glow+'" stroke-width="1.2" fill="none" opacity=".38"/>';
+ else accents='<path d="M-10 310 69 154l42 89 49-110 109 177Z" fill="'+glow+'" opacity=".19"/><path d="m146 153 14-20 18 35-18-9-10 9Z" fill="'+glow+'" opacity=".54"/>';
+ const svg=['<svg xmlns="http://www.w3.org/2000/svg" width="256" height="368" viewBox="0 0 256 368"><defs><linearGradient id="sky" x2=".7" y2="1"><stop stop-color="',glow,'"/><stop offset="1" stop-color="',sky,'"/></linearGradient><linearGradient id="shade" x2="0" y2="1"><stop offset=".5" stop-color="',land,'" stop-opacity="0"/><stop offset="1" stop-color="',land,'" stop-opacity=".48"/></linearGradient></defs><rect width="256" height="368" fill="url(#sky)"/><circle cx="',74+index%4*32,'" cy="',95+index%3*24,'" r="',32+index%4*4,'" fill="',glow,'" opacity=".85"/><path d="M-30 290Q40 ',165+index%4*19,' 120 248T280 180V390H-30Z" fill="',land,'" opacity=".46"/>',accents,'<path d="M-20 327Q70 ',240+index%3*18,' 150 291T280 252V390H-20Z" fill="',land,'" opacity=".76"/><rect width="256" height="368" fill="url(#shade)"/><text x="23" y="34" fill="#fff" opacity=".72" font-size="7.5" letter-spacing="3.5" font-family="sans-serif">PEEK ORIGINALS</text><path d="M24 48h19" stroke="#fff" opacity=".5"/><text x="24" y="310" fill="#fff" font-family="Microsoft YaHei UI,sans-serif" font-size="30" letter-spacing="7">',name,'</text><text x="26" y="333" fill="#fff" opacity=".6" font-family="sans-serif" font-size="7" letter-spacing="2">A STUDY OF STILLNESS</text></svg>'].join('');
+ return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+}
+const images=names.map((_,index)=>{const image=new Image();image.src=artwork(index);return image;});
+names.forEach((name,index)=>{const item=document.createElement('li');item.textContent=name+'，'+(2020+index%7)+'，'+(index%4===1?'剧集':'电影');$('media-list').append(item);});
+const vertex=[
+'precision highp float;',
+'attribute vec2 aPosition;',
+'uniform vec2 uView; uniform vec4 uRect; uniform vec2 uAtlas;',
+'uniform float uCurve; uniform float uSuction; uniform float uZone;',
+'varying vec2 vUv; varying float vLight; varying float vOpacity;',
+'void main(){',
+' vec2 uv=aPosition;',
+' float center=uRect.x+uRect.z*0.5;',
+' float progress=1.0-smoothstep(-uRect.w*0.76,uZone,uRect.y);',
+' float lead=pow(progress,mix(0.52,1.6,uv.y));',
+' float strength=uSuction;',
+' float neck=max(0.035,1.0-0.94*pow(lead,1.07)*strength);',
+' float target=mix(center,uView.x*0.5,0.22);',
+' float x=mix(center,target,lead*strength*0.55)+(uv.x-0.5)*uRect.z*neck;',
+' float y=uRect.y+uv.y*uRect.w-lead*(uRect.w*0.48+uZone*0.46)*strength;',
+' float radius=max(uView.x*1.02,620.0)/max(uCurve,0.001);',
+' float theta=(x-uView.x*0.5)/radius;',
+' float phi=(y-uView.y*0.53)/radius;',
+' float sx=radius*sin(theta)*cos(phi); float sy=radius*sin(phi);',
+' float sz=radius*(cos(theta)*cos(phi)-1.0)*1.25;',
+' sz-=lead*lead*strength*95.0;',
+' float perspective=1180.0/(1180.0-sz);',
+' vec2 screen=vec2(sx*perspective+uView.x*0.5,sy*perspective+uView.y*0.53);',
+' gl_Position=vec4(screen.x/uView.x*2.0-1.0,1.0-screen.y/uView.y*2.0,0.0,1.0);',
+' vUv=(uAtlas+uv)/vec2(6.0,7.0);',
+' vLight=1.0-(1.0-cos(theta)*cos(phi))*0.55-lead*strength*0.075;',
+' vOpacity=1.0-smoothstep(0.72,1.0,progress)*min(strength,1.0);',
+' vOpacity*=1.0-smoothstep(0.09,0.36,progress)*smoothstep(0.78,0.85,uv.y)*min(strength*1.5,1.0);',
+'}'].join('\n');
+const fragment=[
+'precision mediump float; uniform sampler2D uTexture;',
+'varying vec2 vUv; varying float vLight; varying float vOpacity;',
+'void main(){vec4 color=texture2D(uTexture,vUv);float alpha=color.a*vOpacity;gl_FragColor=vec4(color.rgb*vLight*alpha,alpha);}'].join('\n');
+function setup(){
+ gl=canvas.getContext('webgl',{alpha:true,antialias:true,premultipliedAlpha:true,depth:false,preserveDrawingBuffer:true});
+ if(!gl)throw Error('此浏览器未启用 WebGL，已显示平面海报。');
+ const compile=(type,source)=>{const shader=gl.createShader(type);gl.shaderSource(shader,source);gl.compileShader(shader);if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));return shader;};
+ program=gl.createProgram();gl.attachShader(program,compile(gl.VERTEX_SHADER,vertex));gl.attachShader(program,compile(gl.FRAGMENT_SHADER,fragment));gl.linkProgram(program);
+ if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
+ locations=Object.fromEntries(['uView','uRect','uAtlas','uCurve','uSuction','uZone','uTexture'].map(name=>[name,gl.getUniformLocation(program,name)]));
+ const vertices=[],indices=[],nx=16,ny=28;
+ for(let y=0;y<=ny;y++)for(let x=0;x<=nx;x++)vertices.push(x/nx,y/ny);
+ for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){const a=y*(nx+1)+x,b=a+nx+1;indices.push(a,b,a+1,a+1,b,b+1);}
+ buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);
+ const position=gl.getAttribLocation(program,'aPosition');gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
+ indexBuffer=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indexBuffer);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW);count=indices.length;
+ texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+ gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.clearColor(0,0,0,0);gl.uniform1i(locations.uTexture,0);
+ canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();stopAuto();cancelAnimationFrame(animation);animation=0;showFallback('图形预览已暂停，当前显示平面海报。');});
+ state.available=true;
+}
+function roundRect(ctx,x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+async function uploadAtlas(){
+ const generation=++textureGeneration;await Promise.all(images.map(image=>image.decode()));
+ if(generation!==textureGeneration||!state.available)return;
+ const atlas=document.createElement('canvas');atlas.width=1536;atlas.height=3024;
+ const ctx=atlas.getContext('2d'),dark=document.documentElement.dataset.theme==='dark';
+ names.forEach((name,index)=>{
+  const x=index%6*256,y=Math.floor(index/6)*432;
+  ctx.save();ctx.shadowColor=dark?'#00000050':'#32462f28';ctx.shadowBlur=11;ctx.shadowOffsetY=5;ctx.fillStyle=palettes[index%palettes.length][0];roundRect(ctx,x+10,y+6,236,339,14);ctx.fill();ctx.restore();
+  ctx.save();roundRect(ctx,x+10,y+6,236,339,14);ctx.clip();ctx.drawImage(images[index],x+10,y+6,236,339);
+  const highlight=ctx.createLinearGradient(x,y,x+236,y+339);highlight.addColorStop(0,'#ffffff38');highlight.addColorStop(.42,'#ffffff00');highlight.addColorStop(1,'#0b24231c');ctx.fillStyle=highlight;ctx.fillRect(x+10,y+6,236,339);
+  ctx.strokeStyle='#ffffff30';ctx.lineWidth=1;roundRect(ctx,x+10.5,y+6.5,235,338,14);ctx.stroke();ctx.restore();
+  ctx.fillStyle=dark?'#eeeae2':'#344138';ctx.font='500 22px "Microsoft YaHei UI",sans-serif';ctx.fillText(name,x+12,y+378);
+  ctx.fillStyle=dark?'#a4aaa6':'#7a837a';ctx.font='15px "Segoe UI",sans-serif';ctx.fillText((2020+index%7)+'  ·  '+(index%4===1?'剧集':'电影'),x+12,y+402);
+  if(index%7===2){ctx.fillStyle=dark?'#d8bfa0':'#637e6c';ctx.beginPath();ctx.arc(x+234,y+373,3,0,Math.PI*2);ctx.fill();}
+ });
+ gl.bindTexture(gl.TEXTURE_2D,texture);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas);state.ready=true;requestRender();
+}
+function layout(){
+ const width=viewport.clientWidth,height=viewport.clientHeight,oldRow=state.rowStep?viewport.scrollTop/state.rowStep:0;
+ state.width=width;state.height=height;state.columns=width>=900?5:width>=650?4:width>=440?3:2;
+ state.margin=width<440?20:width<700?28:36;const gap=width<440?13:width<700?17:22;
+ state.cardWidth=(width-state.margin*2-gap*(state.columns-1))/state.columns;
+ state.cardHeight=state.cardWidth*432/256;state.rowStep=state.cardHeight+(width<440?13:18);state.gap=gap;
+ const dpr=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);
+ $('scroll-space').style.height=(66+Math.ceil(names.length/state.columns)*state.rowStep+Math.max(110,height*.25))+'px';
+ viewport.scrollTop=oldRow*state.rowStep;state.scroll=viewport.scrollTop;if(gl)gl.viewport(0,0,canvas.width,canvas.height);requestRender();
+}
+function effective(){const disabled=state.flat||reduced.matches;return{curve:disabled?0:values.curve/100*1.45,suction:disabled?0:values.suction/100,zone:values.zone};}
+function draw(){
+ if(!state.ready||!state.available)return;
+ gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(program);gl.uniform2f(locations.uView,state.width,state.height);
+ const effect=effective();gl.uniform1f(locations.uCurve,effect.curve);gl.uniform1f(locations.uSuction,effect.suction);gl.uniform1f(locations.uZone,effect.zone);
+ let drawn=0,first=-1,last=-1;
+ for(let index=0;index<names.length;index++){
+  const top=rowTop(index)-state.scroll;if(top>state.height+100||top+state.cardHeight< -160)continue;
+  const left=state.margin+(index%state.columns)*(state.cardWidth+state.gap);
+  gl.uniform4f(locations.uRect,left,top,state.cardWidth,state.cardHeight);gl.uniform2f(locations.uAtlas,index%6,Math.floor(index/6));gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,0);drawn++;
+  if(top+state.cardHeight>20&&top<state.height-70){if(first<0)first=index;last=index;}
+ }
+ state.drawn=drawn;state.frames++;
+ $('visible-count').textContent=state.scroll<12?'向下滚动 ↓':String(first+1).padStart(2,'0')+' — '+String(last+1).padStart(2,'0')+' / 42';
+}
+function requestRender(){if(!animation&&state.available)animation=requestAnimationFrame(tick);}
+function tick(time){
+ animation=0;const dt=lastTime?Math.min(time-lastTime,64):16.7;lastTime=time;
+ if(auto){
+  const t=clamp((time-auto.start)/auto.duration,0,1);let position;
+  if(t<.14)position=auto.from*(1-smooth(t/.14));
+  else if(t<.55)position=auto.distance*smooth((t-.14)/.41);
+  else if(t<.64)position=auto.distance;
+  else position=auto.distance*(1-smooth((t-.64)/.36));
+  viewport.scrollTop=position;if(t===1)stopAuto('演示结束。现在可以自己滚动试试。');
+ }
+ const target=viewport.scrollTop;state.scroll=reduced.matches?target:state.scroll+(target-state.scroll)*(1-Math.exp(-dt/46));
+ if(Math.abs(target-state.scroll)<.06)state.scroll=target;draw();
+ if(auto||Math.abs(target-state.scroll)>.06)requestRender();else lastTime=0;
+}
+function stopAuto(message){auto=null;state.playing=false;$('play').setAttribute('aria-pressed','false');$('play').querySelector('span').textContent='播放滚动演示';if(message)$('status').textContent=message;}
+function setValues(curve,suction,zone){Object.assign(values,{curve,suction,zone});Object.entries(values).forEach(([key,value])=>{$(key).value=value;$(key+'-value').value=value+(key==='zone'?' px':'%');});if(state.flat)toggleCompare();requestRender();}
+function toggleCompare(){
+ state.flat=!state.flat;$('compare').setAttribute('aria-pressed',String(state.flat));$('compare').textContent=state.flat?'恢复球面效果':'切换平面对比';
+ $('mode-label').textContent=state.flat?'FLAT / SAME SCROLL POSITION':'SPHERICAL / SCROLL TO EXPLORE';
+ $('status').textContent=reduced.matches?'已跟随系统的减少动态效果设置，显示平面媒体墙。':state.flat?'平面对比已开启，保留当前滚动位置。':'球面与顶部吸附已恢复。';requestRender();
+}
+function showFallback(message){
+ state.available=false;stage.classList.add('no-webgl');$('status').textContent=message;
+ $('fallback').replaceChildren(...names.map((name,index)=>{const card=document.createElement('article'),image=images[index].cloneNode();image.alt=name+'示意海报';const title=document.createElement('h3');title.textContent=name;const info=document.createElement('p');info.textContent=String(2020+index%7);card.append(image,title,info);return card;}));
+ ['play','compare','curve','suction','zone','strong','reset'].forEach(id=>$(id).disabled=true);
+}
+Object.keys(values).forEach(key=>$(key).addEventListener('input',()=>{values[key]=Number($(key).value);$(key+'-value').value=values[key]+(key==='zone'?' px':'%');if(state.flat)toggleCompare();requestRender();}));
+$('play').onclick=()=>{
+ if(auto){stopAuto('演示已暂停，可以继续手动滚动。');return;}
+ if(reduced.matches){$('status').textContent='已启用减少动态效果，可手动滚动浏览平面媒体墙。';return;}
+ auto={start:performance.now(),duration:10500,from:viewport.scrollTop,distance:Math.min(state.rowStep*1.82,viewport.scrollHeight-state.height)};state.playing=true;$('play').setAttribute('aria-pressed','true');$('play').querySelector('span').textContent='暂停演示';$('status').textContent='向下滚动，再回到原处；观察顶部卡片的收拢与展开。';requestRender();
+};
+$('compare').onclick=toggleCompare;
+$('reset').onclick=()=>{stopAuto();setValues(58,68,140);$('status').textContent='已恢复默认弧度与吸附强度。';};
+$('strong').onclick=()=>{setValues(88,94,185);$('status').textContent='已增强曲面和牵引，方便观察卡片的连续变形。';};
+$('theme').onclick=async()=>{
+ const dark=document.documentElement.dataset.theme!=='dark';document.documentElement.dataset.theme=dark?'dark':'light';$('theme').setAttribute('aria-pressed',String(dark));$('theme').setAttribute('aria-label',dark?'切换为浅色':'切换为深色');$('theme').querySelector('span').textContent=dark?'切换浅色':'切换深色';
+ if(state.available)try{await uploadAtlas();}catch(error){state.renderError=String(error);showFallback('海报预览未能载入，当前显示平面海报。');}
+};
+viewport.addEventListener('scroll',requestRender,{passive:true});
+['wheel','touchstart','pointerdown','keydown'].forEach(name=>viewport.addEventListener(name,()=>{if(auto)stopAuto('已切换为手动滚动。');},{passive:true}));
+document.addEventListener('keydown',event=>{if(event.key.toLowerCase()==='d'&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!['INPUT','TEXTAREA','SELECT'].includes(event.target.tagName)){event.preventDefault();if(state.available)toggleCompare();}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){stopAuto();cancelAnimationFrame(animation);animation=0;lastTime=0;}else requestRender();});
+reduced.addEventListener('change',()=>{stopAuto();state.scroll=viewport.scrollTop;$('status').textContent=reduced.matches?'已跟随系统的减少动态效果设置，显示平面媒体墙。':'已恢复球面滚动效果。';requestRender();});
+new ResizeObserver(layout).observe(viewport);
+window.spherePreview={state,values,effective,requestRender,layout,setScroll(value){stopAuto();viewport.scrollTop=value;state.scroll=viewport.scrollTop;draw();},get rowStep(){return state.rowStep;},get pendingFrame(){return animation;},get glError(){return gl?gl.getError():null;},get mesh(){return{columns:16,rows:28,triangles:count/3};}};
+try{setup();layout();uploadAtlas().catch(error=>{state.renderError=String(error);showFallback('海报预览未能载入，当前显示平面海报。');});}catch(error){state.renderError=String(error);showFallback(error.message);}
+if(reduced.matches)$('status').textContent='已跟随系统的减少动态效果设置，显示平面媒体墙。';
+})();
+</script>
+</body>
+</html>
